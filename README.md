@@ -35,3 +35,80 @@ The mod's code is under the [MIT licence](LICENSE). `source/changes.patch` has e
 This software contains source code provided by NVIDIA Corporation. The DLSS runtime (`nvngx_dlss.dll`) is not included.
 
 Far Cry 5 is a trademark of Ubisoft. Not made or endorsed by Ubisoft, NVIDIA or Homflattovr.
+# Controls
+
+## New in v1.2
+
+**Ladders** (get on the normal way)
+- Climb: hold grip and pull your hand down, then swap hands
+- Climb down: hold grip and push your hand up
+- Hang still: let go with both hands
+
+**Vaulting and ledges**
+- Low walls and railings: put one or two hands on top, hold grip, push down
+- High walls: put both hands on top, hold both grips, pull down
+- Catch a ledge in mid-air: close both grips on it
+
+**Grappling hook**
+- Take the hook: look at a grapple point and hold grip with an empty hand
+- Throw it: swing toward the point and let go of grip
+- Climb the rope: hold grip and pull down, hand over hand
+- Slide down: hold the left trigger
+- Swing: hold the rope and pull it toward you
+- Climb over the edge at the top: keep pulling
+- Let go of the rope: open both hands (you will fall)
+- Rope to rope (untested): hang by one hand, reach out to the side with the other, hold grip, then throw at the next point
+
+**Parachute** (open it the normal way)
+- Take the handles: hold grip beside your head with each hand
+- Glide ahead: hands up
+- Turn: pull one side down
+- Brake: pull both down
+
+**Wingsuit** (open it the normal way, then let go of the left stick)
+- Glide: arms straight out to the sides, no buttons needed
+- Turn: tilt your arms like a plane's wings
+- Dive: both arms down, or behind your back
+- Climb: both arms raised
+- The left stick still works and overrides your arms
+
+**Pass your gun to the other hand**
+- Hold your free hand's grip next to the gun hand, then let go with the gun hand
+
+**Rock**
+- Take it: hold the left trigger and push the right stick down
+- Throw it: swing and let go of grip. If it's in your left hand, letting go of the left trigger works too
+- Put it away: press the rock button again
+
+**Throwing knives and melee weapons**
+- Look at someone until the orange ring shows, then swing and let go. Raise melee weapons first
+
+**Sidearm in vehicles**
+- Draw it: hold the right grip away from the wheel or handlebars
+- Put it away: tap the right grip, let go of it at your hip, or grab the wheel
+
+## From v1.0 and v1.1
+
+**Throwables**
+- Grenade: hold grip on it with your other hand and pull the pin away
+- Molotov, dynamite, pipe bomb: hold your other hand's grip next to it until it's lit
+- Throw: swing and let go of grip
+- Quick throw: with a gun in one hand, take a throwable off your chest with the other, swing and let go. No pin or lighter needed
+
+**Melee weapons**
+- Throw: swing forward and let go of grip
+
+**Scope zoom**
+- Hold the scope with your free hand's grip, then push the other hand's stick up or down
+
+**Mounted guns**
+- Hold a handle with grip and move your hands to aim
+- Turn with the gun: hold a handle and push the right stick left or right
+
+**Weapons on your body**
+- Right shoulder: slot 1. Left shoulder: slot 2
+- Chest: only holds a weapon you put there
+- Take a weapon with grip, using either hand (except the bow)
+
+**Planes**
+- Hold the flight stick with grip and tilt your controller
