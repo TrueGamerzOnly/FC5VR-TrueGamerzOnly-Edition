@@ -1,4 +1,4 @@
-# Far Cry 5 VR: TrueGamerzOnly Edition v1.2
+# Far Cry 5 VR: TrueGamerzOnly Edition v1.3
 
 An unofficial modified version of **Far Cry 5 VR by Homflattovr**. All credit for the original mod goes to them.
 26 December 2026.
@@ -6,6 +6,16 @@ An unofficial modified version of **Far Cry 5 VR by Homflattovr**. All credit fo
 > **This does not work on its own. You need the original mod, [Far Cry 5 VR 1.1.4 nightly](https://github.com/Homflattovr/FarcryVVR_Release/releases/tag/v1.1.4-nightly), installed first.**
 > Stay on 1.1.4: this version has not been tested with any newer original, and updating the original removes this version.
 
+# New in v1.3
+
+A small update with fixes. Nothing new to learn.
+
+**Fixed**
+- Guns with a magnifying scope disappearing for a moment when you looked through the scope
+- Mounted machine guns swinging past where your hands point
+- Reaching for a throwing knife sometimes grabbing at your empty left shoulder instead
+
+---
 # New in v1.2
 
 **Climb and vault with your hands**
@@ -127,11 +137,11 @@ Changes compared with the original mod.
 ## Tested, but please report bugs
 Tested in the headset on one setup: Quest 3S with Virtual Desktop. Other headsets and PCs may behave differently.
 
-Not checked much, or at all, in v1.2:
+Not checked much, or at all, in v1.3:
 - Throwing the hook from one rope to another
 - Diving with your hands behind your back, and climbing with raised arms, in the wingsuit
 - Shooting and reloading after passing the gun to your left hand
-- The mounted gun speed fix
+- The throwing knife fix
 
 Please report bugs in this version on the page you downloaded it from, not to the original author. Include:
 - What you were doing, and what happened
