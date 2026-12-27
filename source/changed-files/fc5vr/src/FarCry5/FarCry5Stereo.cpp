@@ -20316,7 +20316,7 @@ void FarCry5Stereo::motion_post_present(float dt)
             const uint64_t t = m_mo.ev_seq - uint64_t(std::max(1, m_split_mlag.load()));
             const int      c = m_tag_k[t & 31] == t ? m_tag_dx[t & 31] : 0;
             const float    moved = std::remainder(my - m_split_meas_yaw, glm::two_pi<float>());
-            static fc5::shotaim::Scale scale;   // v44: also learnt on a mount, from the usual one on
+            static fc5::shotaim::Scale scale;   // v52: on a mount the usual one, not learnt (the mount turns slower than asked: it read far too low and the gun swung past the hands)
             static bool  mount_was = false;
             static float mount_said = 0.0f;
             if (mounted != mount_was) {
@@ -20331,10 +20331,10 @@ void FarCry5Stereo::motion_post_present(float dt)
                 mount_said = m_deg_per_count;
                 spdlog::info("[Weapon] on a mount: mouse scale now {:.4f} deg/count", m_deg_per_count);
             }
-            if (std::abs(c) >= (mounted ? 20 : 6) && std::abs(pit_c) < 1.2f) {
+            if (!mounted && std::abs(c) >= 6 && std::abs(pit_c) < 1.2f) {
                 const float per = std::abs(glm::degrees(moved)) / std::abs(float(c));
                 if (per > 0.0005f && per < 1.0f && (moved < 0) == (c > 0)) {
-                    if (g_shot_lead.load() > 0.0f) m_deg_per_count = scale.take(m_deg_per_count, per, c, !mounted);
+                    if (g_shot_lead.load() > 0.0f) m_deg_per_count = scale.take(m_deg_per_count, per, c, true);
                     else m_deg_per_count = 0.8f * m_deg_per_count + 0.2f * per;
                 }
             }

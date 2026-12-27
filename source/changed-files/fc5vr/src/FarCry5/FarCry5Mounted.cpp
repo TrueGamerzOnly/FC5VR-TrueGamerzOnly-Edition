@@ -354,6 +354,8 @@ void FarCry5Stereo::mounted_hands_frame(const glm::vec3& cam)
     const char* name[2]{ "right", "left" };
     const float reach = m_mt_reach.load();
     const bool veh = m_in_vehicle.load();   // mountedvehicle: a vehicle seat (mounted_aim_now let it through)
+    // v52: the mount's id is its largest mesh and can change while on it (9282, 13923, 23997 and 44589 are all the M2): the hands keep their hold.
+    if (m_mt_sig != 0 && m_mounted_sig != 0 && frame - m_mt_frame <= 30 && frame >= m_mt_frame) m_mt_sig = m_mounted_sig;
     if (m_mt_sig != m_mounted_sig || frame - m_mt_frame > 30 || frame < m_mt_frame || veh != m_mt_veh) {
         // A new mount: no hand on a handle yet, and a grip already held is not a press.
         m_mt_sig      = m_mounted_sig;

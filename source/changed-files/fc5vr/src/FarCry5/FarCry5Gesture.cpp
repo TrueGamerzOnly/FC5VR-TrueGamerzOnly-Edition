@@ -1467,6 +1467,18 @@ Output update(const Input& in_game)
             spdlog::info("[Gesture] {}: grip pressed {:.2f} m from its centre, but {:.2f} m from the throwable shown on the chest: the throwable", kDefs[best].name, dist[best], dist[kThrow]);
             best = kThrow;
         }
+        // throwoverempty (personal build v51): the left shoulder's zone (24 cm) reaches the throwable. With no weapon known in its slot, a press up to 8 cm outside the
+        // throwable's zone and not right at the shoulder (10 cm) is meant for the throwable; the shoulder's pick only hid the gun for 0.9 s, the hand in its hold.
+        if (best == kShoulderL && g_sh_strict.load() && def_hand(kThrow) == h && active[kThrow] && g_tz_r.load() > 0.0f && dist[kThrow] < zone_radius(kThrow) + 0.08f && dist[best] > 0.10f) {
+            const int sl    = g_sh_slot_for[0].load() - 1;
+            bool      known = false;
+            for (const auto& [w, sw] : g_sh_slot_of) known = known || sw == sl;
+            for (const auto& [w, sw] : g_sh_weak) known = known || sw == sl;
+            if (!known) {
+                spdlog::info("[Gesture] {}: grip pressed {:.2f} m from its centre, {:.2f} m from the throwable, no weapon known on that shoulder: the throwable (throwoverempty)", kDefs[best].name, dist[best], dist[kThrow]);
+                best = kThrow;
+            }
+        }
         if (best < 0) continue;
         const Def& d = kDefs[best];
         State&     s = g_state[best];

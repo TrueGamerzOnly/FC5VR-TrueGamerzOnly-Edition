@@ -141,7 +141,6 @@ Not checked much, or at all, in v1.3:
 - Throwing the hook from one rope to another
 - Diving with your hands behind your back, and climbing with raised arms, in the wingsuit
 - Shooting and reloading after passing the gun to your left hand
-- The throwing knife fix
 
 Please report bugs in this version on the page you downloaded it from, not to the original author. Include:
 - What you were doing, and what happened

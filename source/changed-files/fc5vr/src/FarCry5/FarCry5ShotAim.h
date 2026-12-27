@@ -70,12 +70,17 @@ namespace fc5::shotaim
     struct Scale
     {
         float prev{ -1.0f }, usual{ -1.0f };
+        int   n{ 0 };   // readings on foot: the first 40 move usual faster (v52: a bad first one was kept too long)
         float take(float now, float per, int counts, bool foot)
         {
             float k = scale_blend(now, per, counts);
             if (k > 0.2f && !(prev > 0.0f && std::abs(per / prev - 1.0f) < 0.3f)) k = 0.05f;
             prev = per;
-            if (foot) usual = usual < 0.0f ? per : usual * (per > usual ? 1.01f : 0.99f);
+            if (foot) {
+                const float st = n < 40 ? 1.10f : 1.01f;
+                usual = usual < 0.0f ? per : usual * (per > usual ? st : 1.0f / st);
+                ++n;
+            }
             return (1.0f - k) * now + k * per;
         }
     };

@@ -456,6 +456,20 @@ void FarCry5Stereo::sight_tick()
     if (!can || m_scope_probe_lt.load() || m_lt_sent.load() || now - s.sig_t < std::chrono::seconds(1)) return;
     if (const auto it = s.lines.find(sig); it != s.lines.end() && it->second.ok) return;
     if (!ads_probe_ok(sig)) return;   // adsprobe: by default only a gun with sight glass is read by pressing aim down sights
+    {
+        // v52: never with a magnifying scope: the game swaps the gun for its own scope view then (the gun vanished for a moment) and no line is read.
+        bool magnifies = false;
+        {
+            std::lock_guard _{ m_scope_mtx };
+            const auto c = m_scope_cal.find(sig);
+            magnifies    = c != m_scope_cal.end() && c->second.mag > 1.01f;
+        }
+        const auto        of = s.optic_of.find(sig);
+        const auto*       o  = fc5::sighttable::find_optic(m_sight_optic_count.load());
+        const std::string v  = o && o->model ? std::string{ o->model } : of != s.optic_of.end() ? of->second : std::string{};
+        magnifies = magnifies || (!v.empty() && v != "none" && v != "glass" && v != "WPN_ATT_REFLEX" && v != "WPN_ATT_REDDOT");
+        if (magnifies) return;
+    }
     glm::mat4 H{ 1.0f };
     if (!sight_gun_pose(sig, H)) return;
     if (m_trigger.load() || m_dbg_trigger.load()) return;
@@ -562,8 +576,12 @@ void FarCry5Stereo::sight_optic_frame()
         s.ow_n   = 0;
         return;
     }
-    if (s.ow_n < kOpticSteady) ++s.ow_n;
-    if (s.ow_n < kOpticSteady) return;
+    // v52: a magnifying scope whose glass is not drawn for a moment is not a scope taken off (its zoom was dropped and learnt again by pressing aim): 10 times as long.
+    int need = kOpticSteady;
+    if (val == "none")
+        if (const auto of = s.optic_of.find(sig); of != s.optic_of.end() && of->second != "none" && of->second != "glass" && of->second != "WPN_ATT_REFLEX" && of->second != "WPN_ATT_REDDOT") need = 10 * kOpticSteady;
+    if (s.ow_n < need) ++s.ow_n;
+    if (s.ow_n < need) return;
     static const char* kKinds[]{ "sightcal", "scopecal", "scopeglassat", "scopezoom" };
     auto has_data = [&] {
         for (const char* k : kKinds)
