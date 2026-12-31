@@ -1,6 +1,9 @@
 // vault, handwalls (FarCry5Vault.h): the rays round the hands, the state behind the pad's polls, the log, the switches.
 #include "FarCry5Vault.h"
 #include "FarCry5GameRay.h"
+#include "FarCry5HandActs.h"
+#include "FarCry5HandActs2.h"
+#include "FarCry5HookThrow.h"
 #include "FarCry5Ladder.h"
 #include "FarCry5Lua.h"
 
@@ -29,12 +32,19 @@ namespace fc5::vault
         const char* side(int h) { return h ? "left" : "right"; }
         constexpr int kPer = Top::kRays + 1;      // a hand's rays: straight down round it, then from the head to it
         constexpr int kAll = 1 + 2 * kPer;        // the ground first
+        constexpr int kSent = kAll + 1;           // v54: the last one ahead of the repair torch
+        static_assert(kSent <= fc5::gameray::kFeel);
     }
 
     bool   on() { return g_on.load(); }
     bool   walls_on() { return g_walls.load(); }
     double since_fired() { return now_s() - g_fired.load(); }
     bool   buzz(int h) { return g_buzz[h & 1].exchange(false); }
+    bool   by_gun(int h)
+    {
+        std::lock_guard _{ g_mx };
+        return now_s() - g_seen.t < 0.3 && g_seen.by_gun[h & 1];
+    }
 
     void frame(const Frame& f, float push[2][3])
     {
@@ -59,7 +69,8 @@ namespace fc5::vault
             pair = f.pair;
             fc5::gameray::Hit h[fc5::gameray::kFeel];
             int               n = 0;
-            if (fc5::gameray::take_feel(h, n) && n == kAll) {
+            if (fc5::gameray::take_feel(h, n) && n == kSent) {
+                fc5::acts2::note_torch(h[kAll].any, h[kAll].along, h[kAll].entity);
                 std::memcpy(ans, h, sizeof(ans));
                 ans_t    = t;
                 have_ans = true;
@@ -84,7 +95,7 @@ namespace fc5::vault
             if (t - ans_t > 0.25) have_ans = false;
             if (t - sent_t > 0.018) {
                 sent_t = t;
-                fc5::gameray::Seg sg[kAll]{};
+                fc5::gameray::Seg sg[kSent]{};
                 sg[0] = { f.cam[0], f.cam[1], f.cam[2], f.cam[0], f.cam[1], f.cam[2] - 4.0f, false };
                 for (int k = 0; k < 2; ++k) {
                     const float* p = f.hand[k];
@@ -96,7 +107,16 @@ namespace fc5::vault
                     const float l = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]), e = l > 0.05f ? (l + 0.10f) / l : 0.0f;
                     sg[1 + k * kPer + Top::kRays] = { f.cam[0], f.cam[1], f.cam[2], f.cam[0] + d[0] * e, f.cam[1] + d[1] * e, f.cam[2] + d[2] * e, false };
                 }
-                fc5::gameray::submit_feel(sg, kAll);
+                {
+                    fc5::acts::V3 td{};
+                    glm::vec3     wd{ 0.0f };
+                    const int     g = f.gun[1] ? 1 : 0;
+                    if (fc5::acts2::torch_dir(td) && f.valid[g] && fc5::hookthrow::world_dir({ td.x, td.y, td.z }, wd)) {
+                        const float* p = f.hand[g];
+                        sg[kAll] = { p[0], p[1], p[2], p[0] + wd.x, p[1] + wd.y, p[2] + wd.z, false };
+                    }
+                }
+                fc5::gameray::submit_feel(sg, kSent);
             }
             const float dt = float(t - t_was);
             t_was = t;
@@ -171,6 +191,7 @@ namespace fc5::vault
 
     bool command(const std::string& cmd, const std::string& arg, bool& persist)
     {
+        if (fc5::acts::command(cmd, arg, persist) || fc5::acts2::command(cmd, arg, persist)) return true;
         if (cmd != "vaulthands" && cmd != "handwalls") return false;
         (cmd == "vaulthands" ? g_on : g_walls) = arg.empty() || arg == "on" || arg == "1" || arg == "true";
         persist = true;

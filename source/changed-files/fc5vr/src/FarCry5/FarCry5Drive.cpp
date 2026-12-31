@@ -65,6 +65,7 @@
 #include "FarCry5Drive.h"
 #include "FarCry5VehicleTable.h"
 #include "FarCry5DsHold.h"
+#include <glm/gtc/quaternion.hpp>
 
 #include <imgui.h>
 #include <spdlog/spdlog.h>
@@ -103,6 +104,9 @@ namespace fc5::drive
             float twist_deg{ 40.0f };
             bool  plane_tilt{ true };     // driveplanetilt (personal build): in a plane the controller's tilt is the stick, its place does not count
             float tilt_deg{ 30.0f };      // driveplanetiltdeg: tilt for full stick
+            bool  heli_tilt{ true };      // drivehelitilt (v62): the same in a helicopter; turning the hand about the stick still turns it
+            float heli_tilt_deg{ 30.0f }; // drivehelitiltdeg
+            bool  tilts(int type) const { return (type == 5 && plane_tilt) || (type == 4 && heli_tilt); }
             // drivestickfine (author 12 Nov 19:57). The hand's move went to the left stick as it was: the game's own dead zone (an Xbox 360 pad's: 0.24 on
             // the left stick, 0.265 on the right, full at 0.94) then swallowed the first quarter of it, so with the drive's own 12 % the
             // first 2.6 of the 8 cm did nothing and the last 5.4 cm were the whole range; the hand's turn did nothing up to 16 of its 40 deg
@@ -571,7 +575,7 @@ namespace fc5::drive
             // angle about the far wheel kept steering). A holding hand more than drivebreakaway from the control for 0.2 s lets go of it as a
             // release does; taking it again needs a new press within drivegrab.
             // Personal build: a stick (planes, helicopters) only from 60 cm: a hard turn puts the hand 30 cm from it (12 cm of move is the full stick).
-            const float away = style == kStick && in.veh_type == 5 && o.plane_tilt ? 1e3f : style == kStick ? std::max(o.breakaway, 0.60f) : o.breakaway;
+            const float away = style == kStick && o.tilts(in.veh_type) ? 1e3f : style == kStick ? std::max(o.breakaway, 0.60f) : o.breakaway;
             if (g_held[h] && o.breakaway > 0.0f && in.hand[h].tracked) {
                 if (d <= away) g_far_since[h] = {};
                 else if (g_far_since[h] == clock::time_point{}) g_far_since[h] = now;
@@ -779,10 +783,10 @@ namespace fc5::drive
             int       k = 0, kt = 0;
             for (int h = 0; h < 2; ++h) {
                 if (!g_held[h]) continue;
-                if (in.veh_type == 5 && o.plane_tilt) {
+                if (o.tilts(in.veh_type)) {
                     // Where the stick held in the fist now leans, from how it was when taken: ahead and to the right (turning it about itself does nothing).
                     const glm::vec3 s    = hr[h] * glm::transpose(g_grab_rot[h]) * glm::vec3{ 0.0f, 1.0f, 0.0f };
-                    const float     full = glm::radians(o.tilt_deg);
+                    const float     full = glm::radians(in.veh_type == 4 ? o.heli_tilt_deg : o.tilt_deg);
                     d += glm::vec3{ std::atan2(s.x, std::max(s.y, 0.05f)) / full, 0.0f, std::atan2(s.z, std::max(s.y, 0.05f)) / full } * o.stick_range;
                 } else {
                     d += hp[h] - g_grab_pos[h];
@@ -790,7 +794,10 @@ namespace fc5::drive
                 ++k;
                 float yaw = 0.0f;
                 if (hand_yaw(h, yaw)) g_last_yaw[h] = yaw;
-                tw += wrap(g_last_yaw[h] - g_grab_yaw[h]);
+                if (o.tilts(in.veh_type)) {   // v62: the turn about the stick alone (leaning it sideways also turned where the controller points)
+                    const glm::quat q = glm::quat_cast(hr[h] * glm::transpose(g_grab_rot[h]));
+                    tw += wrap(2.0f * std::atan2(q.y, q.w));
+                } else tw += wrap(g_last_yaw[h] - g_grab_yaw[h]);
                 ++kt;
             }
             if (k > 0) {
@@ -1291,6 +1298,12 @@ namespace fc5::drive
         } else if (cmd == "driveplanetilt") {
             o.plane_tilt = on;
             spdlog::info("[Drive] driveplanetilt {}", on ? "on: in a plane tilting the controller is the stick" : "off: in a plane moving the hand is the stick");
+        } else if (cmd == "drivehelitilt") {
+            o.heli_tilt = on;
+            spdlog::info("[Drive] drivehelitilt {}", on ? "on: in a helicopter tilting the controller is the stick" : "off: in a helicopter moving the hand is the stick");
+        } else if (cmd == "drivehelitiltdeg") {
+            o.heli_tilt_deg = std::clamp(num(30.0f), 10.0f, 60.0f);
+            spdlog::info("[Drive] drivehelitiltdeg {:.0f}", o.heli_tilt_deg);
         } else if (cmd == "driveplanetiltdeg") {
             o.tilt_deg = std::clamp(num(30.0f), 10.0f, 60.0f);
             spdlog::info("[Drive] driveplanetiltdeg {:.0f}", o.tilt_deg);
@@ -1535,6 +1548,14 @@ namespace fc5::drive
             float hs = o.heli_smooth;
             if (ImGui::SliderFloat("Smoothing (s)##drivehelismooth", &hs, 0.0f, 1.5f, "%.2f")) cmds += fmt::format("drivehelismooth {:.2f}\n", hs);
             hint("How long the stick takes to ease in and out. 0: none.");
+        }
+        bool ht = o.heli_tilt;
+        if (ImGui::Checkbox("Helicopters: tilt the controller to fly##drivehelitilt", &ht)) cmds += ht ? "drivehelitilt on\n" : "drivehelitilt off\n";
+        hint("Hold the stick with your grip and tilt your controller: it flies that way for as long as you keep it tilted. Turn your hand left or right to turn. Off: move your hand instead.");
+        if (ht) {
+            float hd = o.heli_tilt_deg;
+            if (ImGui::SliderFloat("Tilt for full stick (deg)##drivehelitiltdeg", &hd, 10.0f, 60.0f, "%.0f")) cmds += fmt::format("drivehelitiltdeg {:.0f}\n", hd);
+            hint("How far to tilt for full speed. Lower: more sensitive.");
         }
         bool ps = o.plane_stick;
         if (ImGui::Checkbox("Planes: the right stick moves the camera##driveplanestick", &ps)) cmds += ps ? "driveplanestick on\n" : "driveplanestick off\n";

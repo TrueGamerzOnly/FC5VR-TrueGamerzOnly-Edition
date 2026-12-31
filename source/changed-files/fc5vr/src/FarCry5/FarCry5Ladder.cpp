@@ -3,6 +3,8 @@
 #include "FarCry5RopeHand.h"
 #include "FarCry5Suit.h"
 #include "FarCry5Vault.h"
+#include "FarCry5HandActs.h"
+#include "FarCry5HandActs2.h"
 #include "FarCry5Lua.h"
 
 #include <imgui.h>
@@ -597,6 +599,8 @@ namespace fc5::ladder
 
     void draw_menu(std::string& cmds, const std::function<void(const char*)>& hint)
     {
+        fc5::acts::draw_menu(cmds, hint);
+        fc5::acts2::draw_menu(cmds, hint);
         bool vh = fc5::vault::on();
         if (ImGui::Checkbox("Vault and climb with your hands##vaulthands", &vh)) cmds += vh ? "vaulthands on\n" : "vaulthands off\n";
         hint("Put a hand on top of a railing or a low wall, grip and push down to go over it. A high wall takes both hands, pulled down. In the air, grip a ledge with both hands to catch it. Right A still vaults.");

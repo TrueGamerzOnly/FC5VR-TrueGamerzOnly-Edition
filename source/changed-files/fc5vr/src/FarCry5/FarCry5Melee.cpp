@@ -86,6 +86,7 @@
 #include "FarCry5Bow.h"
 #include "FarCry5Gesture.h"
 #include "FarCry5Reload.h"
+#include "FarCry5Heavy.h"
 
 #include <d3d11_1.h>
 
@@ -1349,7 +1350,7 @@ void FarCry5Stereo::melee_hit_frame()
             if (m_mel_state == 1) {
                 m_mel_state  = 0;
                 m_mel_queued = false;
-                spdlog::info("[Melee] the game's melee not pressed: the weapon was taken from the sling before the press");
+                spdlog::warn("[Melee] the game's melee not pressed: the weapon was taken from the sling before the press");
             }
         }
         m_mel_was_slung = away;
@@ -1361,7 +1362,7 @@ void FarCry5Stereo::melee_hit_frame()
         m_mel_press_until = ticks_now() + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::milliseconds(m_mel_press_ms.load())).count();
         m_mel_presses++;
         const auto last = std::chrono::duration_cast<std::chrono::milliseconds>(now - m_mel_press_t).count();
-        spdlog::info("[Melee] pressed {} ms after the hit ({}; the game's aim {:.1f} deg from the point hit): {} for {} ms{}", since,
+        spdlog::warn("[Melee] pressed {} ms after the hit ({}; the game's aim {:.1f} deg from the point hit): {} for {} ms{}", since,
                      m_mel_queued ? "the queued press, at the first moment the game takes a new one (melee fix 16)"
                      : at_contact ? "at the contact, the aim turning onto the point hit meanwhile" : m_mel_aimed ? "the game's aim on the point hit" : m_mel_aim_on.load() ? "meleewait: the aim not there yet" : "meleeaim off",
                      m_mel_aim_err, button_name(m_mel_button.load(), m_mel_held_melee.load()), m_mel_press_ms.load(),
@@ -1388,7 +1389,7 @@ void FarCry5Stereo::melee_hit_frame()
         m_mel_state  = 1;
         if (now - m_mel_queue_said > std::chrono::milliseconds(300)) {
             m_mel_queue_said = now;
-            spdlog::info("[Melee] press queued: the contact came {} ms after the last press (the button {}); it goes {} ms after that press, the button released {} ms first (melee fix 16)",
+            spdlog::warn("[Melee] press queued: the contact came {} ms after the last press (the button {}); it goes {} ms after that press, the button released {} ms first (melee fix 16)",
                          std::chrono::duration_cast<std::chrono::milliseconds>(now - m_mel_press_t).count(), ticks_now() < m_mel_press_until.load() ? "still held" : "released",
                          kPressGapMs, kReleaseMs);
         }
@@ -1400,6 +1401,17 @@ void FarCry5Stereo::melee_hit_frame()
         } else if ((m_mel_aimed || !m_mel_aim_on.load() || since >= m_mel_wait_ms.load()) && press_ready()) press_go(false);
     } else if (m_mel_state == 2 && now - m_mel_state_t > std::chrono::milliseconds(kPressAtContact ? std::max(kAimHoldMs, m_mel_press_ms.load() + 150) : m_mel_press_ms.load() + 150)) {
         m_mel_state = 0;
+    }
+    {   // heavyhands (v55): from the swing's start the game's aim is where the head looks, or on the body the weapon meets (press, aim_press below)
+        static bool heavy_was = false;
+        const bool  heavy     = fc5::heavy::press() && mode == 2;
+        if (heavy) {
+            if ((!heavy_was || !fc5::heavy::swinging()) && glm::length(m_mo.head_world) > 0.5f) m_mel_target = m_world_cam_pos + 2.0f * glm::normalize(m_mo.head_world);
+            m_mel_queued  = false;
+            m_mel_state   = 2;
+            m_mel_state_t = now;
+        }
+        heavy_was = heavy;
     }
     const int e = m_frame.load() & 1;   // this present's eye
     // mountedweapon (FarCry5Mounted.cpp): no melee from swinging the controller while a mounted weapon is used.
@@ -1554,6 +1566,7 @@ void FarCry5Stereo::melee_hit_frame()
     glm::vec3       blade_o{ 0.0f }, blade_d{ 0.0f };
     const bool      blade = armed && melee_weapon(m_weapon_sig.load()) && weapon_settled(m_weapon_sig.load()) && melee_drawn_line(m_weapon_sig.load(), blade_o, blade_d);
     m_mel_held_melee      = armed && melee_weapon(m_weapon_sig.load());
+    fc5::heavy::note_held(m_mel_held_melee.load());
     glm::vec3       hand  = ((m_mo.slung || m_mo.kept) ? m_mo.hand_pos_world : m_mo.ctrl_pos_world) - m_world_cam_pos;
     glm::vec3       dir   = glm::length(m_mo.barrel_dir) > 0.5f ? glm::normalize(m_mo.barrel_dir) : glm::vec3{ 0.0f, 1.0f, 0.0f };
     if (blade) {
@@ -1735,10 +1748,10 @@ void FarCry5Stereo::melee_hit_frame()
             const auto  sig  = m_weapon_sig.load();
             const char* what = !armed ? "the bare hand" : blade ? "a melee weapon, the blade from the drawn weapon" : melee_weapon(sig) ? "a melee weapon, no drawn line (meleereach)" : "a gun (meleereach)";
             if (m_mel_geo_chars == 0)
-                spdlog::info("[Melee] hit line (meleeshow): no drawn character within 20 m in the last second; weapon {} ({}), fastest {:.1f} m/s (meleespeed {:.1f}), {} of {} frames with the last present, "
+                spdlog::warn("[Melee] hit line (meleeshow): no drawn character within 20 m in the last second; weapon {} ({}), fastest {:.1f} m/s (meleespeed {:.1f}), {} of {} frames with the last present, "
                              "{} jumps (not swings)", sig, what, m_mel_geo_vmax, m_melee_speed.load(), m_mel_geo_have, m_mel_geo_frames, m_mel_geo_jumps);
             else
-                spdlog::info("[Melee] hit line (meleeshow): nearest {:.2f} m from a drawn character's capsules ({}; below 0: through it), swept {:.2f} m, in the last second; the line then "
+                spdlog::warn("[Melee] hit line (meleeshow): nearest {:.2f} m from a drawn character's capsules ({}; below 0: through it), swept {:.2f} m, in the last second; the line then "
                              "({:.2f}, {:.2f}, {:.2f}) - ({:.2f}, {:.2f}, {:.2f}) from the camera, the capsule's point ({:.2f}, {:.2f}, {:.2f}); {:.1f} m/s then, fastest {:.1f} (meleespeed {:.1f}); "
                              "weapon {} ({}, reach {:.2f} m); {} of {} frames with the last present, {} jumps (not swings); {} characters drawn",
                              m_mel_geo_d, m_mel_geo_region >= 0 ? region_name(m_mel_geo_region) : "the standing capsule", m_mel_geo_sw, m_mel_geo_p0.x, m_mel_geo_p0.y, m_mel_geo_p0.z,
@@ -1762,22 +1775,23 @@ void FarCry5Stereo::melee_hit_frame()
     // of a grab from the sling or an equip (the grab's own fast motion past the body is no blow); and only at a contact with a drawn character
     // (kEarlyPress false: no press on a swing that has not touched one, whatever meleeearly says).
     auto press_blocked = [&]() {
+        if (fc5::heavy::busy()) return true;   // heavyhands: the button is held already
         // meleefist (author 23 Nov 07:39Z; his 08:37:43 log: weapon on the sling, the open
         // hand 3.6 m/s, then 6.3 m/s, into an NPC 0.6 m in front after a sprint, no grip pressed: two presses of the game's melee, the NPC killed):
         // the bare hand (no weapon, or the weapon on the sling or kept) presses the game's melee only while its grip is held (a closed fist).
-        if (!armed && m_mel_fist.load() && !m_grip_held.load()) {
+        if (!armed && m_mel_fist.load() && !m_grip_held.load() && speed < 5.0f) {   // v58: a hard blow counts with an open hand too (the user's: 4.6 to 8.8 m/s, felt and lost)
             if (now - m_mel_nopress_said > std::chrono::milliseconds(500)) {
                 m_mel_nopress_said = now;
-                spdlog::info("[Melee] the game's melee not pressed: the bare hand was open (meleefist: a punch needs the grip held)");
+                spdlog::warn("[Melee] the game's melee not pressed: the bare hand was open (meleefist: a punch needs the grip held)");
             }
             return true;
         }
         const auto g = std::chrono::duration_cast<std::chrono::milliseconds>(now - m_mel_grab_t).count();
         const auto e = std::chrono::duration_cast<std::chrono::milliseconds>(now - m_wsig_t).count();
-        if (g >= 500 && (e >= 500 || (kEquipBareNoBlock && fc5::gameweapon::bare_hands(m_weapon_sig.load())))) return false;
+        if (g >= 250 && (e >= 250 || (kEquipBareNoBlock && fc5::gameweapon::bare_hands(m_weapon_sig.load())))) return false;
         if (now - m_mel_nopress_said > std::chrono::milliseconds(500)) {
             m_mel_nopress_said = now;
-            spdlog::info("[Melee] the game's melee not pressed: {} ms after {} (none within 500 ms of either)", g < e ? g : e, g < e ? "a grab from the sling" : "the weapon came into the hand");
+            spdlog::warn("[Melee] the game's melee not pressed: {} ms after {} (none within 250 ms of either)", g < e ? g : e, g < e ? "a grab from the sling" : "the weapon came into the hand");
         }
         return true;
     };
@@ -1924,13 +1938,13 @@ void FarCry5Stereo::melee_hit_frame()
                 if (fresh && over && (cool || after) && m_mel_swing_dead) {
                     if (now - m_mel_out_said > std::chrono::seconds(1)) {
                         m_mel_out_said = now;
-                        spdlog::info("[Melee] contact with entity {:x} not counted: this swing already met a wall (meleereact)", res.body.entity);
+                        spdlog::warn("[Melee] contact with entity {:x} not counted: this swing already met a wall (meleereact)", res.body.entity);
                     }
                 } else if (fresh && over && (cool || after) && ray_dup && near_drawn(point(res.body) - c).ok()) {
                     // melee fix 9: the bones already counted this body in this swing: one hit per body per swing
                     if (now - m_mel_bones_said > std::chrono::milliseconds(500)) {
                         m_mel_bones_said = now;
-                        spdlog::info("[Melee] hit (the game's ray, source ray) on entity {:x} not counted: the bones already hit this body in this swing", res.body.entity);
+                        spdlog::warn("[Melee] hit (the game's ray, source ray) on entity {:x} not counted: the bones already hit this body in this swing", res.body.entity);
                     }
                     fc5::gameray::watch_entity(res.body.entity, res.body.health);   // melee fix 13: the bones hit's entity, for its damage line
                 } else if (fresh && over && (cool || after) && !near_drawn(point(res.body) - c).ok()) {
@@ -1940,11 +1954,13 @@ void FarCry5Stereo::melee_hit_frame()
                     const glm::vec3 at = point(res.body);
                     if (now - m_mel_nochar_said > std::chrono::milliseconds(500)) {
                         m_mel_nochar_said = now;
-                        spdlog::info("[Melee] no drawn character at the ray's hit: no damage (entity {:x}, health {:.0f}, part {}, at ({:.2f}, {:.2f}, {:.2f}) from the camera, the nearest drawn "
+                        spdlog::warn("[Melee] no drawn character at the ray's hit: no damage (entity {:x}, health {:.0f}, part {}, at ({:.2f}, {:.2f}, {:.2f}) from the camera, the nearest drawn "
                                      "character {:.2f} m off (needed: within {:.2f} m of its capsules or inside its standing capsule), {} drawn)", res.body.entity, res.body.health,
                                      res.body.part, at.x - c.x, at.y - c.y, at.z - c.z, std::min(near_drawn(at - c).d, 99.0f), kRayNear, drawn_chars.size());
                     }
                     hit_sound();
+                    // v58: something alive or breakable that is no drawn person (animals; the user's log of 25 Dec: health 280, four blows lost): the game's own melee at it.
+                    if (res.body.entity != 0 && res.body.health > 0.0f) aim_press(at);
                 } else if (fresh && over && (cool || after)) {
                     m_mel_swings++;
                     m_mel_hits++;
@@ -1955,7 +1971,7 @@ void FarCry5Stereo::melee_hit_frame()
                     // melee fix 9: "both" when this pass's bones contact is on the same body (one hit, the ray's); the body noted for this swing
                     const bool both = ray_nb >= 0 && best == ray_nb && best_t.d < 0.0f;
                     if (ray_nb >= 0) m_mel_swing_roots.push_back(m_world_cam_pos + bodies[ray_nb].rel);
-                    spdlog::info("[Melee] hit (the game's ray, source {}): {}{} {:.1f} m/s into entity {:x} (health {:.0f}, part {}: {}) at ({:.2f}, {:.2f}, {:.2f}) from the camera, normal ({:.2f}, {:.2f}, {:.2f}); {}", both ? "both" : "ray", armed ? "the weapon" : "the hand",
+                    spdlog::warn("[Melee] hit (the game's ray, source {}): {}{} {:.1f} m/s into entity {:x} (health {:.0f}, part {}: {}) at ({:.2f}, {:.2f}, {:.2f}) from the camera, normal ({:.2f}, {:.2f}, {:.2f}); {}", both ? "both" : "ray", armed ? "the weapon" : "the hand",
                                  blade ? fmt::format(" ({}, the blade)", m_weapon_sig.load()) : std::string{}, speed, res.body.entity, res.body.health,
                                  nm.region >= 0 ? region_name(nm.region) : "-", nm.region >= 0 ? fmt::format("the nearest capsule {:.2f} m off{}", nm.d, nm.standing ? ", inside the standing capsule" : "")
                                                                                    : fmt::format("no capsule, the game's part {}", res.body.part),
@@ -1991,7 +2007,7 @@ void FarCry5Stereo::melee_hit_frame()
     if (best >= 0 && have && (judged ? impact : speed) > vmin && !into) {
         if (now - m_mel_out_said > std::chrono::seconds(2)) {
             m_mel_out_said = now;
-            spdlog::info("[Melee] contact with the {} at {:.1f} m/s not counted: the weapon was moving out of the body or along it", best_t.region >= 0 ? region_name(best_t.region) : "body", impact);
+            spdlog::warn("[Melee] contact with the {} at {:.1f} m/s not counted: the weapon was moving out of the body or along it", best_t.region >= 0 ? region_name(best_t.region) : "body", impact);
         }
     }
     // melee fix 9: with the ray on, a drawn body's bones contact counts only when this pass's ray answer has no character, no wall nearer to the
@@ -2023,7 +2039,7 @@ void FarCry5Stereo::melee_hit_frame()
     if (best >= 0 && have && (judged ? impact : speed) > vmin && into && !bones_block.empty()) {
         if (now - m_mel_bones_said > std::chrono::milliseconds(500)) {
             m_mel_bones_said = now;
-            spdlog::info("[Melee] bones contact with the {} not counted (source bones): {}{}", best_t.region >= 0 ? region_name(best_t.region) : "body", bones_block,
+            spdlog::warn("[Melee] bones contact with the {} not counted (source bones): {}{}", best_t.region >= 0 ? region_name(best_t.region) : "body", bones_block,
                          ray_answer ? "" : "; no ray answer this pass");
         }
     }
@@ -2040,7 +2056,7 @@ void FarCry5Stereo::melee_hit_frame()
             m_mel_hit_p    = m_world_cam_pos + best_t.at;
             m_mel_hit_t    = now;
             const int64_t since = std::chrono::duration_cast<std::chrono::milliseconds>(now - m_mel_early_t).count();
-            spdlog::info("[Melee] hit{} (source bones{}): {}{} {:.1f} m/s at the contact, strength {:.2f} (hand {:.1f}, tip {:.1f}, body axes) into {} of the body at ({:.2f}, {:.2f}, {:.2f}) from the camera ({:.2f} m across the ground), "
+            spdlog::warn("[Melee] hit{} (source bones{}): {}{} {:.1f} m/s at the contact, strength {:.2f} (hand {:.1f}, tip {:.1f}, body axes) into {} of the body at ({:.2f}, {:.2f}, {:.2f}) from the camera ({:.2f} m across the ground), "
                          "{:.2f} m above its root, {:.2f} m inside, {} of the {} ({} {:.2f} m); {} bodies near; {}",
                          b.test ? " (test body)" : "", use_ray ? (ray_answer ? ", the ray's answer had no character" : ", no ray answer this pass") : "", armed ? "the weapon" : "the hand", blade ? fmt::format(" ({}, the blade)", m_weapon_sig.load()) : std::string{}, impact, strength, m_mel_v_hand, m_mel_v_tip,
                          part(b, best_t), b.rel.x, b.rel.y, b.rel.z, glm::length(glm::vec2{ b.rel }), h, -best_t.d,
@@ -2168,6 +2184,7 @@ void FarCry5Stereo::melee_draw(ID3D11DeviceContext* ctx, ID3D11Texture2D* eye)
 void FarCry5Stereo::melee_pad(WORD& buttons, BYTE& rt, float& buzz)
 {
     buzz = m_mel_buzz.exchange(0.0f);
+    if (fc5::heavy::press()) { rt = 255; return; }   // heavyhands (v55)
     if (ticks_now() >= m_mel_press_until.load()) return;
     int b = m_mel_button.load();
     // melee fix 12 (author 13 Nov 21:44Z): a melee weapon in the hand gets

@@ -3,6 +3,7 @@
 #include "FarCry5GameWeapon.h"
 #include "FarCry5Lua.h"
 #include "FarCry5Reload.h"
+#include "FarCry5Heavy.h"
 
 #include <windows.h>
 #include <Xinput.h>
@@ -496,6 +497,21 @@ namespace
         const glm::vec3 look = -glm::normalize(glm::vec3{ in.head[2] });
         if (glm::dot(look, dir) < 0.5f) return dir;   // over 60 deg off: thrown aside on purpose
         return glm::normalize(glm::mix(dir, look, k));
+    }
+
+    // v58: an overhand swing ends downwards (the user's throws: 14 to 33 deg into the ground). Forwards, a throw goes at least a little above where
+    // you look: look at the ground to throw it there.
+    glm::vec3 throw_up(const glm::vec3& dir, const Input& in)
+    {
+        if (!in.head_ok) return dir;
+        const glm::vec3 look = -glm::normalize(glm::vec3{ in.head[2] });
+        const glm::vec2 a{ dir.x, dir.z }, b{ look.x, look.z };
+        const float     la = glm::length(a), lb = glm::length(b);
+        glm::vec2       h = la > 0.15f ? a / la : lb > 1e-3f ? b / lb : glm::vec2{ 0.0f };   // (nearly straight down: the way you look)
+        if (glm::length(h) < 0.5f || (lb > 0.15f && glm::dot(h, b / lb) < 0.5f)) return dir;   // sideways or back: on purpose
+        const float want = std::min(std::asin(std::clamp(look.y, -1.0f, 1.0f)) + glm::radians(8.0f), glm::radians(75.0f)), is = std::asin(std::clamp(dir.y, -1.0f, 1.0f));
+        if (is >= want) return dir;
+        return glm::vec3{ h.x * std::cos(want), std::sin(want), h.y * std::cos(want) };
     }
 
     // The hand's velocity at the release (tracking space, m/s), from its path over the last 160 ms: the fastest
@@ -1500,7 +1516,16 @@ Output update(const Input& in_game)
                 } else if (chest_mode && best == kShoulder && !in.cur_side && in.sig != 0 && in.sig != g_chest_sig.load() && !fc5::gameweapon::bare_hands(in.sig) &&
                            !g_sh_slot_of.contains(in.sig) && !g_sh_weak.contains(in.sig)) {
                     // Out, on no known slot (just loaded, or from the game's wheel): it rests on this shoulder, so this is where it is taken.
-                    spdlog::info("[Gesture] chestmanual: {}: weapon {} rests there: taken", d.name, in.sig);
+                    // v63: the game itself may hold something else by now (empty hands or a melee weapon picked on the wheel while this one rested): asked for again.
+                    uint64_t       eq    = 0;
+                    const uint64_t mine  = fc5::gameweapon::item(in.sig);
+                    const bool     known = fc5::lua::equipped_item(eq);
+                    const auto*    ew    = known && eq != 0 ? fc5::weapons::find(eq) : nullptr;
+                    if (known && mine != 0 && eq != mine && (eq == 0 || (ew && (ew->holster == 5 || ew->cls == fc5::gameweapon::kFistClass)))) {
+                        fc5::lua::game_draw(mine, false);
+                        spdlog::warn("[Gesture] chestmanual: {}: weapon {} rests there, the game holds {:x}: asked for item {:x}", d.name, in.sig, eq, mine);
+                    } else
+                    spdlog::info("[Gesture] chestmanual: {}: weapon {} rests there: taken (the game holds {:x})", d.name, in.sig, eq);
                 } else
                 start_slot(sl, fmt::format("{}: grip pressed {:.2f} m from the zone centre (zone {:.2f} m)", d.name, dist[best], s.radius.load()));
             } else {
@@ -1875,8 +1900,9 @@ Output update(const Input& in_game)
             const float     sp   = glm::length(v);
             const glm::vec3 look = -glm::normalize(glm::vec3{ in.head[2] });
             const float     fwd  = sp > 1e-3f ? glm::dot(v / sp, look) : 0.0f;
-            const bool      go   = sp >= g_mt_min.load() && fwd > 0.3f;   // (a weapon put back on the sling moves down or slowly)
-            spdlog::info("[MeleeThrow] weapon {} let go at {:.2f} m/s, {:.2f} of it the way you look: {}", in.sig, sp, fwd, go ? "thrown" : "not a throw");
+            const bool      btn  = fc5::heavy::throw_ok(300);             // meleethrowbutton (v56)
+            const bool      go   = btn && sp >= g_mt_min.load() && fwd > 0.3f;   // (a weapon put back on the sling moves down or slowly)
+            spdlog::warn("[MeleeThrow] weapon {} let go at {:.2f} m/s, {:.2f} of it the way you look: {}", in.sig, sp, fwd, go ? "thrown" : btn ? "not a throw" : "not a throw (the other trigger was not held)");
             if (go) {
                 std::lock_guard _{ g_th_mtx };
                 g_mt_dir   = assist_dir(v / sp, in);
@@ -2056,7 +2082,7 @@ Output update(const Input& in_game)
             g_th_launch = true;
         }
         if (cancel) {
-            spdlog::info("[Throw] v2: let go before the throw: back on the chest{}", g_v2_rb.load() ? fmt::format(" (RB held: cancel 0x{:04x} with RB, twice, then RB let go)", g_peek_cancel.load()) : "");
+            spdlog::warn("[Throw] v2: let go before the throw: back on the chest{}", g_v2_rb.load() ? fmt::format(" (RB held: cancel 0x{:04x} with RB, twice, then RB let go)", g_peek_cancel.load()) : "");
             if (g_v2_rb.load()) {
                 g_v2_cxl_step = 1;
                 g_v2_cxl_t    = now;
@@ -2074,7 +2100,7 @@ Output update(const Input& in_game)
             glm::vec3       dir{ 0.0f, 0.0f, -1.0f };
             const bool      along = in.other_fwd_ok && (left || g_v2_was_armed);
             if (along) dir = in.other_fwd;
-            else if (sp >= g_th_min.load()) dir = assist_dir(v / sp, in);
+            else if (sp >= g_th_min.load()) dir = throw_up(assist_dir(v / sp, in), in);
             else if (in.head_ok) dir = -glm::normalize(glm::vec3{ in.head[2] });
             {
                 std::lock_guard _{ g_th_mtx };
@@ -2083,7 +2109,7 @@ Output update(const Input& in_game)
             }
             g_th_launch = along || (g_th_swing.load() && sp >= g_th_min.load());   // throwswing: the game's lift taken out here too
             const glm::vec3 dh = glm::transpose(glm::mat3{ in.head }) * dir;
-            spdlog::info("[Throw] v2: thrown {} (head frame right {:+.2f} up {:+.2f} back {:+.2f}, {:.0f} deg up), RB {}", along ? "along the trajectory" : sp >= g_th_min.load() ? "the swing's way" : "where the head looks",
+            spdlog::warn("[Throw] v2: thrown {} (head frame right {:+.2f} up {:+.2f} back {:+.2f}, {:.0f} deg up), RB {}", along ? "along the trajectory" : sp >= g_th_min.load() ? "the swing's way" : "where the head looks",
                          dh.x, dh.y, dh.z, glm::degrees(std::asin(std::clamp(dir.y, -1.0f, 1.0f))), g_v2_rb.load() ? "held since the trajectory showed" : "tapped");
             g_v2_held  = false;
             g_v2_armed = false;
@@ -2232,7 +2258,7 @@ Output update(const Input& in_game)
     case ThrowPhase::Aim:
         if (hold_rb) out.buttons |= XINPUT_GAMEPAD_RIGHT_SHOULDER;
         if (in.throw_aimed || since > std::chrono::milliseconds(v2 ? std::max(g_th_wait.load(), 700) : g_th_wait.load())) {   // throwv2: the trajectory can be far off the look
-            if (g_th_log.load()) spdlog::info("[Throw] RB {} after {} ms: {}", hold_rb ? "released" : "tapped", std::chrono::duration_cast<std::chrono::milliseconds>(since).count(),
+            if (g_th_log.load()) spdlog::warn("[Throw] RB {} after {} ms: {}", hold_rb ? "released" : "tapped", std::chrono::duration_cast<std::chrono::milliseconds>(since).count(),
                                               in.throw_aimed ? "the camera is on the throw's direction" : "the camera did not get there in time (throwwait)");
             set_phase(ThrowPhase::Throw, now);
             if (!hold_rb) out.buttons |= tap_btn;

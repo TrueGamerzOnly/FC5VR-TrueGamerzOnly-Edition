@@ -27,6 +27,11 @@
 #include "FarCry5/FarCry5Suit.h"
 #include "FarCry5/FarCry5Vault.h"
 #include "FarCry5/FarCry5CarStow.h"
+#include "FarCry5/FarCry5HandActs.h"
+#include "FarCry5/FarCry5HandActs2.h"
+#include "FarCry5/FarCry5Bandage.h"
+#include "FarCry5/FarCry5Heavy.h"
+#include "FarCry5/FarCry5BodyIk.h"
 #include "FarCry5/FarCry5ThrowTarget.h"
 #include <mutex>
 
@@ -311,6 +316,11 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
     bool              vault_a = false, vault_ahead = false;   // vaulthands
     float             chute_x = 0.0f, chute_y = 0.0f;   // chutehands: the left stick's
     bool              hook_claim[2]{};                  // hookthrow, rope to rope
+    bool              acts_a = false, acts_b = false, acts_y = false;   // handacts
+    WORD              acts2_btn = 0;                    // handacts, second part: its buttons
+    bool              acts2_torch = false;
+    int               acts2_chain = 0;
+    static std::atomic<bool> s_stick_b{ false }, s_fishing{ false };    // (from the last poll)
     {
         fc5::grapple::In gin{};
         gin.allowed = FarCry5Stereo::Get()->motion_enabled() && !FarCry5Stereo::Get()->flat_screen_on() && !FarCry5Stereo::Get()->in_any_vehicle() && !load_block;
@@ -386,8 +396,11 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
             fc5::vault::Pad  vp{};
             vp.allowed = lin.allowed && !rope.active && !fc5::ladder::on_ladder() && !st->mounted_now();
             const int  o  = st->left_handed() ? 0 : 1;   // the hand without the weapon
+            static std::atomic<bool> g_was[2]{}, g_use[2]{};   // grabhands: a grip that starts with the game's use prompt up is no hold on an edge
             for (int h = 0; h < 2; ++h) {
-                vp.grip[h]    = lin.grip[h] && !hook_claim[h];
+                if (!lin.grip[h]) g_was[h] = g_use[h] = false;
+                else if (!g_was[h].exchange(true)) g_use[h] = fc5::acts2::on(fc5::acts2::kGrab) && fc5::acts2::prompt(2);
+                vp.grip[h]    = lin.grip[h] && !hook_claim[h] && !g_use[h].load();
                 vp.tracked[h] = lin.tracked[h];
                 vp.y[h]       = lin.y[h];
                 vp.ahead[h]   = lin.x[h] * lin.fx + lin.z[h] * lin.fz;
@@ -405,6 +418,243 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
                 ladder.grabbed[h] = ladder.grabbed[h] || vo.grabbed[h];
                 if (vo.fired) trigger_haptic_vibration(0.0f, 0.10f, 1.0f, 0.7f, js[h]);
                 else if (fc5::vault::buzz(h)) trigger_haptic_vibration(0.0f, 0.03f, 1.0f, 0.25f, js[h]);
+            }
+        }
+        {   // handacts (personal build v53, FarCry5HandActs.h)
+            namespace ac = fc5::acts;
+            static std::mutex mx;
+            static ac::Pats   pats;
+            static ac::Wrap   wrap;
+            static ac::Zip    zip;
+            static ac::Crouch crouch;
+            static ac::HoldY  hold_y;
+            static int        said = 0;
+            std::scoped_lock  _{ mx };
+            const auto&  st = FarCry5Stereo::Get();
+            const double t  = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            const bool   playing = lin.allowed && !rope.active && !fc5::ladder::on_ladder() && !st->mounted_now() && fc5::lua::pause_byte() <= 0;
+            const bool   gun = st->game_gun_out() && !fc5::gesture::slung(), hands_on = st->two_hand_held() || st->scope_grabbed() || fc5::reload::mag_in_left_hand();
+            const int    o = st->left_handed() ? 0 : 1;   // the hand without the weapon
+            const glm::mat4 hm = is_hmd_active() ? get_transform(0) : glm::mat4{ 1.0f };
+            ac::Hands    ah{};
+            ah.t    = t;
+            ah.ok   = playing && !s_fishing.load();
+            ah.head = { hm[3][0], hm[3][1], hm[3][2] };
+            bool  can[2]{}, grips[2]{};
+            float above[2]{};
+            for (int h = 0; h < 2; ++h) {
+                grips[h] = lin.grip[h] && !hook_claim[h] && !ladder.take[h];
+                if (!lin.tracked[h]) continue;
+                const glm::mat4 m  = get_transform(ix[h]);
+                const glm::vec3 bk = glm::normalize(glm::vec3{ m[2] });
+                ah.tracked[h] = std::isfinite(bk.x + bk.y + bk.z);
+                ah.pos[h]     = { lin.x[h], lin.y[h], lin.z[h] };
+                ah.back[h]    = { bk.x, bk.y, bk.z };
+                ah.open[h]    = !grip_of(js[h]) && !is_action_active(m_action_trigger, js[h]);
+                ah.busy[h]    = hands_on || hook_claim[h] || ladder.take[h] || fc5::hookthrow::holds(h);
+                above[h]      = lin.y[h] - hm[3][1];
+                can[h]        = !ah.busy[h] && (h == o || !gun) && !fc5::hookthrow::marker_shown();
+            }
+            const bool burning = fc5::lua::player_state(41) || fc5::lua::player_state(42);   // (the user's log of 27 Dec: on fire, the Y prompt up)
+            static bool burning_was = false;
+            if (burning != burning_was && said++ < 300) spdlog::warn("[Acts] smackhands: {}", burning ? "on fire" : "no longer on fire");
+            burning_was = burning;
+            if (ac::smack_on() && pats.step(ah, ac::hurt(), burning)) {
+                hold_y.start(t);
+                if (said++ < 300) spdlog::warn("[Acts] smackhands: patted out{}: the pad's Y held", burning ? " (on fire)" : "");
+                for (int h = 0; h < 2; ++h) trigger_haptic_vibration(0.0f, 0.12f, 1.0f, 0.8f, js[h]);
+            } else for (int h = 0; h < 2; ++h) if (pats.pat[h]) trigger_haptic_vibration(0.0f, 0.03f, 1.0f, 0.5f, js[h]);
+            if (ac::wrap_on()) {
+                ac::Hands wh = ah;
+                wh.ok        = ah.ok && !fc5::acts2::carry_now();   // v59: not with a body on the shoulder
+                const int w = wrap.step(wh, fc5::acts2::prompt(3));   // padglyph::Pad::Y
+                {   // the bandage drawn (FarCry5Bandage.h)
+                    const int b = std::abs(wrap.one[0].turned) >= std::abs(wrap.one[1].turned) ? 0 : 1;
+                    if (w >= 0) fc5::bandage::note_done(w, t);
+                    else fc5::bandage::note_wrap(std::abs(wrap.one[b].turned) > (fc5::acts2::prompt(3) ? 1.2f : 3.0f) ? b : -1, wrap.one[b].turned, t);
+                }
+                if (wrap.gave_up > 0.0f && said++ < 300) spdlog::warn("[Acts] wraphands: dropped after {:.1f} rounds", wrap.gave_up / 6.2832f);
+                for (int h = 0; h < 2; ++h) if (wrap.tick[h]) trigger_haptic_vibration(0.0f, 0.04f, 1.0f, 0.4f, js[h]);
+                if (w >= 0) {
+                    hold_y.start(t);
+                    if (said++ < 300) spdlog::warn("[Acts] wraphands: the {} hand wrapped the other arm: the pad's Y held (heal)", w ? "left" : "right");
+                    for (int h = 0; h < 2; ++h) trigger_haptic_vibration(0.0f, 0.15f, 1.0f, 0.8f, js[h]);
+                }
+            }
+            {
+                const auto y = hold_y.step(t, playing, fc5::lua::player_state(39) || fc5::lua::player_state(40));
+                acts_y       = y.y;
+                if ((y.did || y.nothing) && said++ < 300) spdlog::warn("[Acts] the pad's Y: {}; states{}", y.did ? "the game does it" : "the game did nothing with it (full health, no medkit?)", fc5::acts2::states());
+            }
+            {
+                const auto z = zip.step(t, playing && ac::zip_on() && !st->wheel_open(), grips, can, above, t - fc5::suit::g_speed_t.load() < 0.5 ? fc5::suit::g_ahead.load() : 0.0f);
+                acts_a = z.a;
+                for (int h = 0; h < 2; ++h) {
+                    ladder.take[h]    = ladder.take[h] || z.take[h];
+                    ladder.grabbed[h] = ladder.grabbed[h] || z.grabbed[h];
+                    if (h == 0) fc5::acts2::zip_log(zip.riding);   // log only: the game's own hands on the cable
+                    if (z.grabbed[h] && said++ < 300) spdlog::warn("[Acts] ziphands: the {} hand closed {:.2f} m over the head: A", h ? "left" : "right", above[h]);
+                }
+                if ((z.ride_on || z.dropped || z.ended) && said++ < 300) spdlog::warn("[Acts] ziphands: {} ({:.1f} m/s)", z.ride_on ? "riding" : z.dropped ? "let go in the ride: A" : "the ride is over", fc5::suit::g_ahead.load());
+            }
+            {
+                const int  stance = fc5::lua::pawn_stance();
+                const bool ok = playing && ac::crouch_on() && !fc5::bodyik::seated() && (hm[0][0] != 0.0f || hm[1][1] != 0.0f || hm[2][2] != 0.0f);
+                crouch.down = ac::crouch_m();
+                if (ac::take_recentred()) crouch.recentre(hm[3][1]);
+                const auto c = crouch.step(t, ok, hm[3][1], stance, s_stick_b.load() && !is_right_joystick_click_down, std::hypot(axis_of(left_joystick).x, axis_of(left_joystick).y) > 0.3f,
+                                           stance < 0 || stance > 1 || fc5::lua::pawn_in_air() == 1 || st->wheel_open());
+                acts_b = c.b;
+                ac::note_drop(ok ? crouch.drop() : 0.0f);
+                if ((c.went_low || c.went_up || c.new_ref) && said++ < 300)
+                    spdlog::warn("[Acts] bodycrouch: {} (the head {:.2f} m, standing {:.2f} m, the game's stance {})", c.went_low ? "down" : c.went_up ? "up" : "this height is the standing one now", hm[3][1], crouch.ref, stance);
+            }
+        }
+        {   // handacts, second part (personal build v54, FarCry5HandActs2.h)
+            namespace a2 = fc5::acts2;
+            static std::mutex  mx;
+            static a2::Grab    grab;
+            static a2::Chain   chain;
+            static a2::Revive  revive;
+            static a2::Binoc   binoc;
+            static a2::Point   point;
+            static a2::Wave    wave;
+            static a2::Map     map;
+            static a2::Torch   torch;
+            static bool        torch_was = false;
+            std::scoped_lock   _{ mx };
+            a2::prompt_log();
+            const auto&  st = FarCry5Stereo::Get();
+            const double t  = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            const int    w  = st->left_handed() ? 1 : 0, o = 1 - w;
+            const bool   hands_on = st->two_hand_held() || st->scope_grabbed() || fc5::reload::mag_in_left_hand() || fc5::gesture::kept();
+            const bool   idle = fc5::gesture::throw_phase() == fc5::gesture::ThrowPhase::Idle && !fc5::gesture::rock_shown() && !fc5::hookthrow::marker_shown();
+            const glm::mat4 hm = is_hmd_active() ? get_transform(0) : glm::mat4{ 1.0f };
+            const float  rl = std::hypot(hm[0][0], hm[0][2]);   // level, from the head's right side: good looking down too
+            a2::In       in{};
+            in.t    = t;
+            in.ok   = lin.allowed && !rope.active && !fc5::ladder::on_ladder() && !st->mounted_now() && fc5::lua::pause_byte() <= 0 && !s_fishing.load() && !st->wheel_open() && std::isfinite(rl) && rl > 0.2f;
+            in.gun  = st->game_gun_out() && !fc5::gesture::slung();   // (hanging on the chest it is in no hand)
+            in.px   = a2::prompt(2);     // padglyph::Pad::X
+            in.prs  = a2::prompt(11);    // padglyph::Pad::RSPress
+            in.head = { hm[3][0], hm[3][1], hm[3][2] };
+            in.low    = fc5::acts::head_drop() > 0.20f;
+            in.mag    = fc5::reload::mag_in_left_hand();
+            in.strike = fc5::lua::player_state(36) || fc5::lua::player_state(37);
+            in.carry  = fc5::lua::player_state(77) || fc5::lua::player_state(78);
+            if (in.ok) {
+                in.right = { hm[0][0] / rl, 0.0f, hm[0][2] / rl };
+                in.fwd   = { hm[0][2] / rl, 0.0f, -hm[0][0] / rl };
+                in.look  = { -hm[2][0], -hm[2][1], -hm[2][2] };
+            }
+            const glm::vec3 hip{ fc5::gesture::hip_pose(hm, false)[3] };
+            const glm::vec3 pouch{ fc5::gesture::throw_pose(hm, false)[3] };   // the grenades
+            for (int h = 0; h < 2; ++h) {
+                a2::Hand& a = in.h[h];
+                a.grip  = lin.grip[h] && !hook_claim[h];
+                a.trig  = is_action_active(m_action_trigger, js[h]);
+                a.touch = a.trig || is_action_active(m_action_trigger_touch, js[h]);
+                if (!lin.tracked[h]) continue;
+                const glm::mat4 m = get_transform(ix[h]);
+                const glm::vec3 p{ m[3] };
+                a.pos     = { p.x, p.y, p.z };
+                a.dir     = { -m[2][0], -m[2][1], -m[2][2] };
+                a.tracked = std::isfinite(p.x + p.y + p.z);
+                a.free    = a.tracked && idle && !hands_on && !ladder.take[h] && !hook_claim[h] && !fc5::hookthrow::holds(h) && (h == o || !in.gun);
+                a.hip     = glm::length(p - hip);
+                a.chest   = glm::length(p - pouch);
+            }
+            if (in.gun && in.h[0].tracked && in.h[1].tracked) {
+                const float apart  = fc5::acts::len(in.h[0].pos - in.h[1].pos);
+                in.h[o].by_gun     = fc5::vault::by_gun(o) || apart < 0.22f;   // v57: a pistol's second hand (behind or under the barrel's line)
+                in.h[o].near_gun   = apart < 0.35f;
+            }
+            a2::In free_in = in;   // v59: lifting or carrying a body, the hands do nothing else (the log of 27 Dec: a companion sent off in the middle of it)
+            free_in.ok     = in.ok && !a2::carry_now();
+            auto pulse = [&](int h, float s, float v) { trigger_haptic_vibration(0.0f, s, 1.0f, v, js[h]); };
+            {
+                grab.use_on  = a2::on(a2::kGrab);
+                grab.drag_on = a2::on(a2::kDrag);
+                grab.take_on = a2::on(a2::kTake);
+                const auto g = grab.step(in);
+                if (g.x) acts2_btn |= XINPUT_GAMEPAD_X;
+                if (g.rs) acts2_btn |= XINPUT_GAMEPAD_RIGHT_THUMB;
+                for (int h = 0; h < 2; ++h) ladder.take[h] = ladder.take[h] || g.take[h];
+                if (g.began) {
+                    pulse(g.hand, 0.08f, 0.6f);
+                    if (a2::say()) spdlog::warn("[Acts2] {}: the {} hand closed {:.2f} m ahead, {:.2f} m under the eyes; states{}", g.began == a2::Grab::kUse ? "grabhands (X held)" : g.began == a2::Grab::kDrag ? "dragbodies (stick click held)" : "takehands (stick click held)",
+                                                g.hand ? "left" : "right", g.ahead, g.drop, a2::states());
+                }
+                if (g.ended && a2::say()) spdlog::warn("[Acts2] grabhands: over after {:.2f} s; states{}", g.held, a2::states());
+                if (g.put_down && a2::say()) spdlog::warn("[Acts2] dragbodies: the hand opened: stick click; states{}", a2::states());
+                const auto c = chain.step(in, a2::on(a2::kTake) && grab.chain(t), a2::prompt(6), a2::prompt(7), a2::prompt(5));
+                acts2_chain  = c.press;
+                for (int h = 0; h < 2; ++h) ladder.take[h] = ladder.take[h] || c.take[h];
+                if (c.began) {
+                    pulse(0, 0.08f, 0.6f);
+                    pulse(1, 0.08f, 0.6f);
+                    if (a2::say()) spdlog::warn("[Acts2] takehands: next kill: {}; states{}", c.began == 1 ? "pistol (LT)" : c.began == 2 ? "knife (RT)" : "grenade (RB)", a2::states());
+                }
+            }
+            if (a2::on(a2::kReviveIt)) {
+                const auto r = revive.step(free_in);
+                if (r.x) acts2_btn |= XINPUT_GAMEPAD_X;
+                if (r.push) for (int h = 0; h < 2; ++h) pulse(h, 0.05f, r.x ? 0.7f : 0.35f);
+                if (r.began && a2::say()) spdlog::warn("[Acts2] revivehands: pushing, X held; states{}", a2::states());
+            }
+            if (a2::on(a2::kBinoc)) {
+                const auto b = binoc.step(free_in, a2::binoc() > 1.05f, hands_on);
+                if (b.up) acts2_btn |= XINPUT_GAMEPAD_DPAD_UP;
+                if (b.opened || b.closed) for (int h = 0; h < 2; ++h) pulse(h, 0.05f, 0.4f);
+                if ((b.opened || b.closed || b.none) && a2::say()) spdlog::warn("[Acts2] binochands: {}; states{}", b.opened ? "hands at the eyes: D-pad up" : b.closed ? "hands down: D-pad up" : "the game showed none", a2::states());
+            }
+            if (a2::on(a2::kPointIt)) {
+                a2::In pt_in = free_in;   // v62: a hand closed on something stays that until it opens (28 Dec: a grab also sent the companion off, twice)
+                for (int h = 0; h < 2; ++h) if (grab.o[h].k != a2::Grab::kNone) pt_in.h[h].free = false;
+                const auto p = point.step(pt_in, in.px || in.prs);
+                a2::set_pointing(p.pointing, p.aim_hand != w, p.sent);
+                if (p.press) acts2_btn |= p.press == 1 ? XINPUT_GAMEPAD_DPAD_LEFT : XINPUT_GAMEPAD_DPAD_RIGHT;
+                for (int h = 0; h < 2; ++h) ladder.take[h] = ladder.take[h] || p.take[h];
+                if (p.began) {
+                    pulse(p.hand, p.began == 1 ? 0.06f : 0.14f, 0.6f);
+                    if (a2::say()) spdlog::warn("[Acts2] pointhands: companion {}, the laser {} {:.1f} m away{}, the game's aim {:.1f} deg from it; states{}", p.began, a2::point_ray().steer ? "from the finger" : "where the head looks",
+                                                a2::point_ray().dist, a2::point_ray().hit ? "" : " (nothing met)", a2::point_ray().err, a2::states());
+                }
+                const auto v = wave.step(free_in);
+                if (v.hold) acts2_btn |= v.hold == 1 ? XINPUT_GAMEPAD_DPAD_LEFT : XINPUT_GAMEPAD_DPAD_RIGHT;
+                if (v.began) {
+                    pulse(v.hand, 0.12f, 0.6f);
+                    if (a2::say()) spdlog::warn("[Acts2] pointhands: waved: both called back; states{}", a2::states());
+                }
+            } else a2::set_pointing(false);
+            if (a2::on(a2::kMap)) {
+                const auto m = map.step(free_in);
+                if (m.back) acts2_btn |= XINPUT_GAMEPAD_BACK;
+                if (m.take) ladder.take[0] = ladder.take[1] = true;
+                if (m.ready || m.fired) for (int h = 0; h < 2; ++h) pulse(h, m.fired ? 0.10f : 0.03f, m.fired ? 0.7f : 0.3f);
+                if (m.fired && a2::say()) spdlog::warn("[Acts2] maphands: pulled apart: Back; states{}", a2::states());
+            }
+            {
+                uint64_t   item = 0, entity = 0;
+                const bool held = in.ok && in.gun && fc5::lua::equipped_item(item) && item == 0x00200751cbdd0d50ull;   // Weapons/Special/Repair_Torch
+                a2::set_torch(held, in.h[w].dir);
+                const float along = a2::torch_along(entity);
+                acts2_torch       = torch.step(t, held && a2::on(a2::kTorch), along);
+                if (acts2_torch != torch_was && a2::say()) spdlog::warn("[Acts2] torchhands: {} ({:.2f} m from entity {:x})", acts2_torch ? "close: burning" : "off", along, entity);
+                torch_was = acts2_torch;
+            }
+            {   // heavyhands (personal build v55, FarCry5Heavy.h)
+                static fc5::heavy::Swing heavy;
+                const auto hv = heavy.step(in, w, fc5::heavy::on() && fc5::heavy::held(), in.h[o].trig, fc5::heavy::early(), fc5::heavy::hold_s());
+                fc5::heavy::set_press(hv.press);
+                if (hv.x) acts2_btn |= XINPUT_GAMEPAD_X;
+                if (hv.began) fc5::heavy::note_swing();
+                if (hv.readied) pulse(w, 0.06f, 0.5f);
+                if (hv.began) pulse(w, 0.12f, 0.9f);
+                if (hv.lost && a2::say()) spdlog::warn("[Heavy] dropped: {} (at most {:.1f} m/s, {:.1f} forwards)", hv.why, hv.top_v, hv.top_f);
+                if (const int b = a2::breath_news()) pulse(w, b == 1 ? 0.05f : 0.03f, b == 1 ? 0.4f : 0.2f);   // scopebreath
+                if ((hv.readied || hv.began) && a2::say())
+                    spdlog::warn("[Heavy] {} ({:.1f} m/s, the hand {:+.2f} m ahead, {:+.2f} m under the eyes); states{}", hv.readied ? "wound up" : "swung", hv.v, hv.ahead, hv.drop, a2::states());
             }
         }
         {   // chutehands: under the open parachute (the game counts it as a vehicle)
@@ -614,6 +864,7 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
     // trigger is then neither the D-pad modifier (footbuttons) nor LB.
     const auto fish        = FarCry5Stereo::Get()->fish_poll(is_left_trigger_down, is_right_trigger_down);
     const bool fish_ltrig  = fish.active && fish.ltrig_taken;
+    s_fishing              = fish.active;   // handacts: the reel's crank is no bandage
     // Body gestures (FarCry5Gesture.cpp): a grip press that starts in a gesture's zone (the weapon hand at its shoulder:
     // switch weapon) taps the gesture's pad buttons, and that press is not the grip's usual action until released.
     const auto is_left_grip_raw  = !load_block && !ladder.take[1] && grip_of(left_joystick);    // (ladderclimb: not while it holds the ladder)
@@ -668,7 +919,53 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
     const bool mounted_grips            = FarCry5Stereo::Get()->mounted_grips_taken();
     for (int ms = 0; ms < 2; ++ms)
         if (const float mb = FarCry5Stereo::Get()->mounted_buzz(ms); mb > 0.0f) trigger_haptic_vibration(0.0f, 0.06f, 1.0f, mb, ms == 0 ? right_joystick : left_joystick);
-    const auto is_left_grip_button_down = is_left_grip_raw && !gesture.grip_taken[left_role] && !drive.grip_taken[fc5::drive::kLeft] && !mounted_grips;
+    // hornhands, doorhands (personal build v54, FarCry5HandActs2.h): a hand on the middle of the wheel; the left hand on the door, pushed outwards.
+    bool door_grip = false;
+    {
+        namespace a2 = fc5::acts2;
+        static std::mutex mx;
+        static a2::Horn   horn;
+        static a2::Door   door;
+        static bool       horn_was = false;
+        std::scoped_lock  _{ mx };
+        const auto&  st = FarCry5Stereo::Get();
+        const double t  = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        int          drv = -1, type = -1;
+        const bool   in_car = !load_block && is_hmd_active() && st->motion_enabled() && !st->flat_screen_on() && fc5::lua::vehicle_state(drv, type) == 1 && type >= 0 && type != 2 && type != 6 && fc5::lua::pause_byte() <= 0;
+        const int    ix[2]{ get_right_controller_index(), get_left_controller_index() };
+        const glm::mat4 hm = is_hmd_active() ? get_transform(0) : glm::mat4{ 1.0f };
+        const float  rl = std::hypot(hm[0][0], hm[0][2]);
+        fc5::drive::View v{};
+        const bool   wheel = in_car && drv != 0 && a2::on(a2::kHorn) && fc5::drive::control(v) && v.style == fc5::drive::kWheel;
+        bool         honk = false;
+        fc5::acts::V3 left_rel{};
+        bool         left_ok = false;
+        for (int h = 0; h < 2; ++h) {
+            glm::vec3 p{ 0.0f };
+            bool      ok = false;
+            if (ix[h] > 0) {
+                const glm::mat4 m = get_transform(ix[h]);
+                p  = glm::vec3{ m[3] };
+                ok = std::isfinite(p.x + p.y + p.z) && (m[0][0] != 0.0f || m[1][1] != 0.0f || m[2][2] != 0.0f);
+            }
+            const glm::vec3 q = p - v.centre;
+            if (horn.step(h, wheel && ok && !(h == 0 && st->game_gun_out()), drive.held[h], { q.x, q.y, q.z }, { v.n.x, v.n.y, v.n.z }, v.radius)) honk = true;
+            if (h == 1) { left_ok = ok; left_rel = { p.x - hm[3][0], p.y - hm[3][1], p.z - hm[3][2] }; }
+        }
+        if (honk) acts2_btn |= XINPUT_GAMEPAD_RIGHT_THUMB;
+        if (honk != horn_was && honk) {
+            for (int h = 0; h < 2; ++h) if (horn.on[h]) trigger_haptic_vibration(0.0f, 0.06f, 1.0f, 0.5f, h ? left_joystick : right_joystick);
+            if (a2::say()) spdlog::warn("[Acts2] hornhands: the {} hand on the wheel's middle (vehicle type {})", horn.on[1] ? "left" : "right", type);
+        }
+        horn_was = honk;
+        const auto d = door.step(t, in_car && a2::on(a2::kDoor) && left_ok && rl > 0.2f, is_left_grip_raw && !gesture.grip_taken[left_role], drive.held[fc5::drive::kLeft], drive.dist[fc5::drive::kLeft], left_rel,
+                                 rl > 0.2f ? fc5::acts::V3{ hm[0][0] / rl, 0.0f, hm[0][2] / rl } : fc5::acts::V3{ 1.0f, 0.0f, 0.0f });
+        door_grip = d.take;
+        if (d.x) acts2_btn |= XINPUT_GAMEPAD_X;
+        if (d.took || d.fired) trigger_haptic_vibration(0.0f, d.fired ? 0.12f : 0.05f, 1.0f, d.fired ? 0.7f : 0.35f, left_joystick);
+        if (d.fired && a2::say()) spdlog::warn("[Acts2] doorhands: the door pushed: X held 0.9 s (vehicle type {}, seat driver {}); states{}", type, drv, a2::states());
+    }
+    const auto is_left_grip_button_down = is_left_grip_raw && !door_grip && !gesture.grip_taken[left_role] && !drive.grip_taken[fc5::drive::kLeft] && !mounted_grips;
     const auto is_right_grip_down       = is_right_grip_raw && !gesture.grip_taken[right_role] && !drive.grip_taken[fc5::drive::kRight] && !mounted_grips;
     // Two-handed grip: the camera code grabs the weapon when the left grip is pressed at
     // the weapon. While the left hand holds it, the grip's other functions (left stick as
@@ -887,6 +1184,28 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
     FarCry5Stereo::Get()->note_lt(pXinputGamepad->bLeftTrigger > 128);
     FarCry5Stereo::Get()->note_grip(FarCry5Stereo::Get()->left_handed() ? is_left_grip_button_down : is_right_grip_down);
 
+    // cargun (personal build v53, FarCry5HandActs.h): does this vehicle have guns of its own? Then the right trigger shoots them from the wheel too, LB is no
+    // draw of the sidearm (it held the gas back while shooting) and the right grip draws none.
+    static std::atomic<bool> s_cg_y{ false };
+    bool cg_armed = false, cg_wheel = false;
+    {
+        static std::mutex         mx;
+        static fc5::acts::CarGun  cg;
+        std::scoped_lock          _{ mx };
+        int      seat = -1, dseat = -1;
+        uint64_t id   = 0;
+        fc5::lua::vehicle_seat(seat, dseat, id);
+        const bool on = fc5::acts::cargun_on() && !load_block && (btn_layout || veh_left) && (veh_type_now == 0 || veh_type_now == 1 || veh_type_now == 3);
+        const auto o  = cg.step(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(), on, id, is_right_trigger_down, drive.held[fc5::drive::kRight],
+                                FarCry5Stereo::Get()->game_gun_out(), s_cg_y.exchange(false) || s_drive_keep.load());
+        cg_armed = o.kind == fc5::acts::CarGun::kArmed;
+        cg_wheel = o.kind != fc5::acts::CarGun::kPlain;
+        if (o.learnt) {
+            if (cg_armed) s_drive_draw_ms = 0;
+            spdlog::warn("[Acts] cargun: vehicle {:x} {}", id, cg_armed ? "has guns of its own: the right trigger shoots them, the hand on the wheel or not" : "has none: the sidearm came");
+        }
+        if (o.put_away) fc5::lua::game_draw(0, true);
+    }
     // Right trigger: RT (fire; the throttle while driving with vehtriggers right). Left trigger: LB (hold: the weapon wheel on foot; shoot from a vehicle).
     // vehtriggers left: driving, the two swap: the right trigger is the game's vehicle fire (LB: the sidearm drawn
     // and fired, or the vehicle's guns) and the left trigger the throttle (RT). A trigger held when the layout changes (getting in or out, a seat
@@ -907,7 +1226,7 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
         }
         // drive: the right hand on the wheel or handlebars brakes with its trigger (LT) instead of shooting (LB). A right trigger held when the hand
         // takes or lets go of the wheel sends nothing until let go (no shot from a brake, no brake from a shot). drivebuttons: no brake from it.
-        const bool rbrake = swapped && drive.right_brake && !btn_layout;
+        const bool rbrake = swapped && drive.right_brake && !btn_layout && !cg_armed;
         if (rbrake != rbrake_was.exchange(rbrake)) right_wait = right_wait.load() || is_right_trigger_down;
         // menutabs: a right trigger held as the menu screen comes up or goes sends nothing until let go (a held shot is no tab change, a press
         // held on a tab as play comes back is no shot).
@@ -924,7 +1243,7 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
         const bool right = is_right_trigger_down && !right_wait.load(), left = is_left_trigger_down && !left_wait.load();
         // drivebuttons: whichever vehtriggers says, the right trigger shoots (LB) unless the right hand holds the gesture wheel or bars (then
         // nothing), and the left trigger sends nothing: neither accelerates nor brakes.
-        const bool btn_shot = btn_layout && right && !drive.held[fc5::drive::kRight];
+        const bool btn_shot = btn_layout && right && (!drive.held[fc5::drive::kRight] || cg_wheel);
         if (menu_tabs) {
             if (right) {   // menutabs: the tab to the right
                 pXinputGamepad->wButtons |= XINPUT_GAMEPAD_RIGHT_SHOULDER;
@@ -972,7 +1291,7 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
         static std::atomic<int>     rd_said{ 0 }, keep_miss{ 0 };
         const int     rmode    = fc5::drive::ready_mode();
         const bool    ground   = veh_type_now == 0 || veh_type_now == 1 || veh_type_now == 3;
-        const bool    ready_on = rmode != 0 && !load_block && ground && (btn_layout || veh_left);
+        const bool    ready_on = rmode != 0 && !load_block && ground && (btn_layout || veh_left) && !cg_armed;
         const bool    rg       = ready_on && is_right_grip_down;
         const int64_t now_ms   = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
         const bool    gun_out  = FarCry5Stereo::Get()->game_gun_out();
@@ -1267,6 +1586,8 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
     }
     pXinputGamepad->wButtons |= gesture.buttons;
     if (vault_a && !load_block) pXinputGamepad->wButtons |= XINPUT_GAMEPAD_A;   // vaulthands: the game's own vault
+    if (!load_block) pXinputGamepad->wButtons |= (acts_a ? XINPUT_GAMEPAD_A : 0) | (acts_b ? XINPUT_GAMEPAD_B : 0) | (acts_y ? XINPUT_GAMEPAD_Y : 0) | acts2_btn;   // handacts
+    if (!load_block && acts2_torch) pXinputGamepad->bRightTrigger = 255;   // torchhands (before the fire gate, as the trigger itself)
     bool rope_keep = false;
     {   // hookthrow (FarCry5HookThrow.h): the grappling hook thrown by hand at a marker the game shows: its grapple button (pad X)
         const auto&            st = FarCry5Stereo::Get();
@@ -1315,6 +1636,34 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
         }
     }
     FarCry5Stereo::Get()->note_rb((pXinputGamepad->wButtons & XINPUT_GAMEPAD_RIGHT_SHOULDER) != 0 && !menu_rb);   // menutabs: a tab change is no throw
+    {   // vehstay (v60): X held is also the game's way out of a vehicle. After getting in it is kept from the game for 5 s, and as long as it has not been let go since.
+        static std::mutex mx;
+        static double     in_t = -1.0;
+        static bool       held = false, x_was = false, told = false;
+        static int        said = 0;
+        std::scoped_lock  _{ mx };
+        const double t = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        int          drv = -1, type = -1;
+        const int    vs  = fc5::lua::vehicle_state(drv, type);
+        const bool   in  = fc5::lua::player_state(22) && type != 2 && type != 6;   // (not the parachute or the wingsuit)
+        const bool   x   = (pXinputGamepad->wButtons & XINPUT_GAMEPAD_X) != 0;
+        if (in && in_t < 0.0) {
+            in_t = t; held = x; told = false;
+            if (said++ < 300) spdlog::warn("[VehStay] getting in: X {}", x ? "still held" : "not held");
+        } else if (!in && in_t >= 0.0) {
+            if (said++ < 300) spdlog::warn("[VehStay] out after {:.1f} s: X {} then; states{}", t - in_t, x_was ? "pressed" : "not pressed", fc5::acts2::states());
+            in_t = -1.0;
+        }
+        if (!x) held = false;
+        if (in && x != x_was && said++ < 300)
+            spdlog::warn("[VehStay] X {} {:.1f} s after getting in (vehicle {}, type {}, driver {}); left upper button {}, by a gesture {}", x ? "pressed" : "let go", t - in_t, vs, type, drv, is_left_b_button_down, (acts2_btn & XINPUT_GAMEPAD_X) != 0);
+        x_was = x;
+        if (in && x && (held || t - in_t < 5.0)) {
+            pXinputGamepad->wButtons &= ~XINPUT_GAMEPAD_X;
+            if (!told && said++ < 300) spdlog::warn("[VehStay] X kept from the game: just got in");
+            told = true;
+        }
+    }
     FarCry5Stereo::Get()->note_pad_buttons(pXinputGamepad->wButtons);   // gunstill: reload (X), sprint (left stick press)
     // mapsticky: the presses that close the map (B, Back) or open the pause menu (Start) end its hold on the flat screen.
     FarCry5Stereo::Get()->note_map_close((pXinputGamepad->wButtons & (XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_BACK | XINPUT_GAMEPAD_START)) != 0);
@@ -1357,6 +1706,7 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
         const auto sj = fc5::footpad::stick_poll(right_joystick_axis.x, right_joystick_axis.y, allowed);
         if (sj.a) pXinputGamepad->wButtons |= XINPUT_GAMEPAD_A;
         if (sj.b) pXinputGamepad->wButtons |= XINPUT_GAMEPAD_B;
+        s_stick_b = sj.b;   // handacts: the player's own crouch
         if (sj.turn_block) pXinputGamepad->sThumbRX = 0;
     }
     if (motion_view && FarCry5Stereo::Get()->wheel_open()) {
@@ -1469,13 +1819,46 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
         pXinputGamepad->sThumbRY     = (int16_t)std::clamp(gesture.wheel_y * 32767.0f, -32767.0f, 32767.0f);
         pXinputGamepad->bRightTrigger = 0;
     }
+    {   // wheelhand (v62, FarCry5HandActs2.h): the left hand's move from where it was as the wheel opened is the right stick, unless that is pushed
+        static std::mutex              wm;
+        static fc5::acts2::WheelHand   wheel_hand;
+        static int                     wh_said = 0;
+        std::scoped_lock               _{ wm };
+        const bool open = motion_view && FarCry5Stereo::Get()->wheel_open() && !gesture.wheel && fc5::acts2::wheel_hand_on() && is_hmd_active();
+        bool       ok   = false;
+        fc5::acts::V3 p{}, r{ 1.0f, 0.0f, 0.0f }, u{ 0.0f, 1.0f, 0.0f };
+        if (open) {
+            const glm::mat4 hm = get_transform(0), lm = get_transform(get_left_controller_index());
+            const glm::vec3 d  = glm::vec3{ lm[3] } - glm::vec3{ hm[3] };
+            ok = std::isfinite(d.x + d.y + d.z) && glm::length(glm::vec3{ lm[3] }) > 1e-4f;
+            p  = { d.x, d.y, d.z };
+            r  = { hm[0][0], hm[0][1], hm[0][2] };
+            u  = { hm[1][0], hm[1][1], hm[1][2] };
+        }
+        const auto wh = wheel_hand.step(open, ok, p, r, u);
+        if (wh.on && std::hypot(right_joystick_axis.x, right_joystick_axis.y) < 0.3f) {
+            pXinputGamepad->sThumbRX = (int16_t)std::clamp(wh.x * 32767.0f, -32767.0f, 32767.0f);
+            pXinputGamepad->sThumbRY = (int16_t)std::clamp(wh.y * 32767.0f, -32767.0f, 32767.0f);
+            if (wh.tick) {
+                trigger_haptic_vibration(0.0f, 0.03f, 1.0f, 0.4f, get_left_joystick());
+                if (wh_said++ < 200) spdlog::warn("[Wheel] the left hand picks eighth {} (0 up, 2 right): stick ({:+.2f}, {:+.2f})", wheel_hand.slot, wh.x, wh.y);
+            }
+        }
+    }
     // wheelmouse (FarCry5Stereo::wheel_mouse_tick): the stick the open wheel gets, also pushed through the mouse for the game's keyboard wheel.
     if (motion_view && FarCry5Stereo::Get()->wheel_open())
         FarCry5Stereo::Get()->note_wheel_stick(float(pXinputGamepad->sThumbRX) / 32767.0f, float(pXinputGamepad->sThumbRY) / 32767.0f);
     // meleehit (FarCry5Melee.cpp): a hit presses the game's melee (after the fire gate, which would hold RT back) and pulses the weapon hand.
     {
         float melee_buzz = 0.0f;
+        const WORD btn_own = pXinputGamepad->wButtons;
+        const BYTE rt_own  = pXinputGamepad->bRightTrigger;
         FarCry5Stereo::Get()->melee_pad(pXinputGamepad->wButtons, pXinputGamepad->bRightTrigger, melee_buzz);
+        if (gesture.melee_hold && lt_mod) {   // meleethrowbutton (v56): aimed to throw (LT): a swing's own press would throw it before it is let go
+            fc5::heavy::note_throw();
+            pXinputGamepad->wButtons      = btn_own;
+            pXinputGamepad->bRightTrigger = rt_own;
+        }
         if (melee_buzz > 0.0f) trigger_haptic_vibration(0.0f, 0.06f, 1.0f, melee_buzz, lh ? left_joystick : right_joystick);
     }
     // drivebuttons: the throttle and brake from A and X (after the sling and throw gates above, which would hold RT back).
@@ -1489,7 +1872,8 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
         // sidearm is not out yet. With it out, LB is the drive-and-shoot fire: his 21:23:19.8 A press just after shooting sent no RT and
         // the car stopped (0.0 m/s), and every A held while shooting got none.
         const bool pad_lb = (pXinputGamepad->wButtons & XINPUT_GAMEPAD_LEFT_SHOULDER) != 0;
-        if (btn_layout && ((pXinputGamepad->wButtons & XINPUT_GAMEPAD_Y) || (pad_lb && !gun_now))) s_drive_draw_ms = now_ms;
+        if (btn_layout && (pXinputGamepad->wButtons & XINPUT_GAMEPAD_Y)) s_cg_y = true;
+        if (btn_layout && ((pXinputGamepad->wButtons & XINPUT_GAMEPAD_Y) || (pad_lb && !gun_now && !cg_armed))) s_drive_draw_ms = now_ms;
         if (s_drive_gun_was.exchange(gun_now) && !gun_now) s_drive_gun_off_ms = now_ms;
         const bool gun_live = btn_layout && (gun_now || now_ms - s_drive_draw_ms.load() < 1000 || now_ms - s_drive_gun_off_ms.load() < 1500);
         static std::atomic<int> gt_said{ 0 };
@@ -1555,6 +1939,9 @@ void VR::on_xinput_get_state(uint32_t* retval, uint32_t user_index, XINPUT_STATE
     // weapon let go in a swing is thrown (LT, then RT; past the fire gate).
     if (gesture.melee_lt || (gesture.melee_hold && lt_mod)) pXinputGamepad->bLeftTrigger = 255;
     if (gesture.melee_lt) pXinputGamepad->bRightTrigger = gesture.melee_rt ? 255 : 0;   // (0: a swing's own melee press would throw it before the aim is there)
+    if (acts2_chain == 1) pXinputGamepad->bLeftTrigger = 255;   // takehands: the next kill's button
+    else if (acts2_chain == 2) pXinputGamepad->bRightTrigger = 255;
+    else if (acts2_chain == 3) pXinputGamepad->wButtons |= XINPUT_GAMEPAD_RIGHT_SHOULDER;
     if (rope.active) {
         // grapplepad: on the rope the triggers (and the right stick's climb) are the game's RT / LT as they are, whatever the sling, the fire gate
         // or the aim button said above; left X is B (let go); no weapon wheel (LB).

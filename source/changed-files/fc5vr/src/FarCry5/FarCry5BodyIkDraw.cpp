@@ -17,6 +17,8 @@
 //    drivehands moved them, held or free) and its output, so tools\fullbodyik\bench\seatreplay.py runs the seated arms offline on real drives.
 #include "FarCry5Stereo.h"
 #include "FarCry5RopeHand.h"
+#include "FarCry5HandActsView.h"
+#include "FarCry5Bandage.h"
 #include <map>
 #include "FarCry5BodyIk.h"
 #include "FarCry5Gesture.h"
@@ -1410,12 +1412,15 @@ bool FarCry5Stereo::bodyik_draw(ID3D11DeviceContext* ctx, UINT count, UINT start
         const bool weapon = s == (m_left_handed.load() ? 1 : 0);
         const bool own    = m_mo.slung || m_mo.bow || m_mo.kept;   // the weapon hand off the weapon: its own controller
         if (!m_mo.valid || frame - m_mo.frame > 1 || !(weapon ? m_mo.ctrl_valid : m_mo.other_valid)) return false;
-        c = weapon ? affine(own ? m_mo.hand_rot_world : m_mo.ctrl_rot_world, own ? m_mo.hand_pos_world : m_mo.ctrl_pos_world) : affine(m_mo.other_rot_world, m_mo.other_pos_world);
+        glm::mat3 other_r = m_mo.other_rot_world;
+        glm::vec3 other_p = m_mo.other_pos_world;
+        if (!weapon && !mirror_hands()) fc5::acts2::zip_hand(frame, s, other_r, other_p, world ? "the game's body" : "the hands");   // v59: on the zipline's cable
+        c = weapon ? affine(own ? m_mo.hand_rot_world : m_mo.ctrl_rot_world, own ? m_mo.hand_pos_world : m_mo.ctrl_pos_world) : affine(other_r, other_p);
         return std::isfinite(c[3].x + c[3].y + c[3].z + c[0].x);
     };
     if (!world && how == 0) st.lad_pass = frame;
     if (world) {
-        if (fc5::ladder::on_ladder() || fc5::grapple::on_rope()) st.lad_t = lad_now;
+        if (fc5::ladder::on_ladder() || fc5::grapple::on_rope() || fc5::acts2::zip_now() || fc5::acts2::carry_now()) st.lad_t = lad_now;
         const bool near_ladder = st.lad_t.time_since_epoch().count() && lad_now - st.lad_t < std::chrono::seconds(1);
         in.ladder              = near_ladder && fc5::ladder::arms() && m_hide_arms.load() && frame - st.lad_pass > 2;
         if (in.ladder) {
@@ -1472,7 +1477,7 @@ bool FarCry5Stereo::bodyik_draw(ID3D11DeviceContext* ctx, UINT count, UINT start
         }
         if (in.ladder != st.lad_was && st.lad_lines < 60) {
             st.lad_lines++;
-            spdlog::info("[Ladder] arms: {} (hands' place on the controllers: right {}, left {})", in.ladder ? "drawn from the game's climbing body, the hands on the controllers" : "the usual hands again",
+            spdlog::warn("[Ladder] arms: {} (hands' place on the controllers: right {}, left {})", in.ladder ? "drawn from the game's climbing body, the hands on the controllers" : "the usual hands again",
                          st.lad_rel_ok[0] ? "as on foot" : "the grip pose", st.lad_rel_ok[1] ? "as on foot" : "the grip pose");
         }
         st.lad_was = in.ladder;
@@ -1514,6 +1519,16 @@ bool FarCry5Stereo::bodyik_draw(ID3D11DeviceContext* ctx, UINT count, UINT start
             st.lad_rel_ok[s] = true;
         }
     }
+    if (!mir && (how == 0 || in.ladder))   // v59, bandage: the forearms as drawn, in their controllers' axes
+        for (int s = 0; s < 2; ++s) {
+            glm::mat4   c{ 1.0f };
+            const auto& a = st.f.side[s].arm;
+            if (!di.solved[s] || !a.ok || !lad_ctrl(s, c)) continue;
+            const glm::mat3 to = glm::transpose(glm::mat3{ c });
+            const glm::vec3 w = glm::mat3{ st.f.side[s].hand } * glm::vec3{ 0.0f, 1.0f, 0.0f };
+            if (!(glm::length(a.E - a.W) > 0.02f) || !(glm::length(w) > 1e-3f)) continue;
+            fc5::bandage::note_arm(s, to * (a.W - glm::vec3{ c[3] }), to * glm::normalize(a.E - a.W), to * glm::normalize(w));
+        }
     if (in.ladder && fc5::grapple::on_rope() && st.rg_read != frame && di.solved[0] && di.solved[1]) {
         // ropegrip: the game's own hands hold the rope: between them it goes, and so through each fist.
         st.rg_read = frame;
@@ -1609,11 +1624,12 @@ bool FarCry5Stereo::bodyik_draw(ID3D11DeviceContext* ctx, UINT count, UINT start
             }
         }
     }
-    if (how == 0 && !mir && (fc5::ladder::chute_view().on || fc5::hookthrow::holds(0) || fc5::hookthrow::holds(1))) {   // chutegrips: the drawn fist on its controller
+    const bool zip_fist = how == 0 && fc5::acts2::zip_now();   // v59: the other hand, closed round the cable
+    if (how == 0 && !mir && (zip_fist || fc5::ladder::chute_view().on || fc5::hookthrow::holds(0) || fc5::hookthrow::holds(1))) {   // chutegrips: the drawn fist on its controller
         for (int s = 0; s < 2; ++s) {
             glm::mat4           c{ 1.0f };
             fc5::ropehand::Fist f;
-            if (!fc5::ladder::chute_view().on && !fc5::hookthrow::holds(s)) continue;
+            if (!fc5::ladder::chute_view().on && !fc5::hookthrow::holds(s) && !(zip_fist && s != (m_left_handed.load() ? 1 : 0))) continue;
             if (!lad_ctrl(s, c) || !fist_of(s, fin.data(), glm::inverse(c), f) || !(glm::length(f.c) < 0.2f)) continue;
             const bool first = !fc5::ropehand::drawn_fist(s).ok;
             fc5::ropehand::note_fist(s, f);

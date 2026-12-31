@@ -6,6 +6,7 @@
 #include "FarCry5Stereo.h"
 #include "FarCry5ThrowTarget.h"
 #include "FarCry5Gesture.h"
+#include "FarCry5Heavy.h"
 #include "FarCry5GameRay.h"
 #include "FarCry5Lua.h"
 #include "FarCry5Ladder.h"
@@ -61,7 +62,7 @@ int FarCry5Stereo::throw_target_kind()
         return fc5::throwtarget::item_ok(item) ? kKnifeK : kNone;
     }
     // A melee weapon is always in the hand: only while it is raised (the hand no lower than 25 cm under the eyes).
-    if (fc5::gesture::melee_throw_on() && m_mel_held_melee.load() && m_mo.ctrl_valid && !m_mo.slung && !m_mo.kept && !m_unarmed && m_mo.ctrl_pos_world.z > m_world_cam_pos.z - 0.25f) return kMeleeK;
+    if (fc5::gesture::melee_throw_on() && fc5::heavy::throw_ok(1000) && m_mel_held_melee.load() && m_mo.ctrl_valid && !m_mo.slung && !m_mo.kept && !m_unarmed && m_mo.ctrl_pos_world.z > m_world_cam_pos.z - 0.25f) return kMeleeK;
     return kNone;
 }
 

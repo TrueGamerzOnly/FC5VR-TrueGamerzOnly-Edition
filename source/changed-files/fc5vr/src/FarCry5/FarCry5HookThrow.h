@@ -170,8 +170,10 @@ namespace fc5::hookthrow
 
     // ---- the game's side (FarCry5HookThrow.cpp)
     bool on();                                    // hookthrow on|off (saved, default on)
+    bool marker_shown();                          // a marker near the look: an empty hand's grip is the hook's
     void set_on(bool v);
     bool look_aim();                              // the game's aim follows the head now: a fist on the hook, or the button held (any thread)
+    bool world_dir(const glm::vec3& d, glm::vec3& out);   // v54: a direction in tracking space, in the world
     void note_view(const glm::vec3& cam, const glm::mat3& to_world);   // render thread: the game camera, tracking space -> world
     // hookrope: what the drawing needs of the pad's side, and what it tells back.
     struct View

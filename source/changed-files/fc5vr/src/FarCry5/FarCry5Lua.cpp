@@ -43,6 +43,8 @@
 // as the native does (refcount at +8, +0x26E320 at the last; the null handle +0x4CB9E70 is never released). The native only adds
 // the two and compares with 0. Read statically from this build's FC_m64.dll (2 Nov), not run yet; a fault turns it off.
 #include "FarCry5Lua.h"
+#include "FarCry5HandActs.h"
+#include "FarCry5HandActs2.h"
 #include "FarCry5Gesture.h"
 #include "FarCry5GameRay.h"
 #include "FarCry5Spawn.h"
@@ -449,6 +451,65 @@ namespace fc5::lua
                 return r;
             } __except (EXCEPTION_EXECUTE_HANDLER) {
                 return -1;
+            }
+        }
+
+        // godmode, noreload (v61, FarCry5HandActs2.h), on the script thread.
+        int god_call(uint64_t me, int level)   // level -1: only read. Is the player in god mode (1, 0), -1 a fault
+        {
+            __try {
+                if (level >= 0) reinterpret_cast<void(__fastcall*)(int)>(g_base + 0x147B340)(level);
+                uint64_t id = me;
+                return reinterpret_cast<uint8_t(__fastcall*)(uint64_t*)>(g_base + 0x2FA9D90)(&id) ? 1 : 0;
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                return -1;
+            }
+        }
+        void cheats_tick()
+        {
+            static int     god_ok = -1, fill_ok = -1, god_lines = 0, fill_lines = 0, misses = 0;
+            static bool    mine = false;
+            static int64_t god_t = 0, fill_t = 0;
+            const bool     god = fc5::cheats::god(), full = fc5::cheats::no_reload();
+            if ((!god && !mine && !full) || !g_local_id) return;
+            const int64_t  now = now_ms();
+            uint64_t       tmp = 0;
+            uint64_t*      idp = g_local_id(&tmp);
+            const uint64_t me  = idp ? *idp : 0;
+            if (me == 0 || me == ~0ull) return;
+            if ((god || mine) && god_ok != 0 && now - god_t >= 250) {
+                god_t = now;
+                if (god_ok < 0) {
+                    static const uint8_t kIs[]{ 0x48, 0x89, 0x5C, 0x24, 0x18, 0x48, 0x89, 0x74, 0x24, 0x20, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x39 };
+                    static const uint8_t kSet[]{ 0x48, 0x8B, 0x50, 0x40, 0x48, 0x8B, 0x82, 0x90, 0x00, 0x00, 0x00, 0x89, 0x48, 0x4C };   // the level into the mode object
+                    god_ok = std::memcmp(g_base + 0x2FA9D90, kIs, sizeof(kIs)) == 0 && g_base[0x147B340] == 0xE9 && 0x147B345 + *reinterpret_cast<const int32_t*>(g_base + 0x147B341) == 0xA89EAE0 &&
+                             std::memcmp(g_base + 0xA89EAEF, kSet, sizeof(kSet)) == 0;
+                    if (!god_ok) { spdlog::error("[Cheats] godmode: unexpected code at the game's god mode: not used"); return; }
+                }
+                const int is = god_call(me, -1);
+                int       r  = is;
+                if (is >= 0 && god && is == 0) { r = god_call(me, 1); mine = true; }
+                else if (is >= 0 && !god) { r = god_call(me, 0); mine = false; }
+                else if (god) mine = true;
+                if (r < 0) { god_ok = 0; mine = false; spdlog::error("[Cheats] godmode: a fault in the game's call: turned off"); }
+                else if ((r != is || !god) && god_lines++ < 100) spdlog::warn("[Cheats] godmode asked {}: the game says {}", god ? "on" : "off", r ? "on" : "off");
+            }
+            if (full && g_am_ok && fill_ok != 0 && now >= fill_t) {
+                if (fill_ok < 0) {
+                    static const uint8_t kRefill[]{ 0x48, 0x89, 0x5C, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x20 };
+                    fill_ok = std::memcmp(g_base + 0x2FAE850, kRefill, sizeof(kRefill)) == 0;
+                    if (!fill_ok) { spdlog::error("[Cheats] noreload: unexpected code at the game's refill: not used"); return; }
+                }
+                int       clip = -1, res = -1, cap = 0;
+                const int r = am_read(me, clip, res, &cap);
+                if (r < 0) { fill_ok = 0; spdlog::error("[Cheats] noreload: a fault reading the clip: turned off"); return; }
+                const uint64_t item = g_eq_item.load();
+                if (r != 1 || cap <= 0 || cap > 10000 || clip < 0 || clip >= cap || item == 0 || item == ~0ull) return;
+                int        c1 = clip, r1 = res;
+                const bool ok = refill_call(me, item) && am_read(me, c1, r1) == 1;
+                misses = ok && c1 > clip ? 0 : misses + 1;
+                if (misses > 3) fill_t = now + 500;   // (just switched, or a gun the call does not fill: not at every update)
+                if (fill_lines < 60 || (misses > 3 && fill_lines < 200)) { ++fill_lines; spdlog::warn("[Cheats] noreload: clip {} -> {} of {}, reserve {} -> {}", clip, c1, cap, res, r1); }
             }
         }
 
@@ -1637,7 +1698,8 @@ namespace fc5::lua
                     }
                     if (pawn && *reinterpret_cast<void**>(pawn + 0x2A68)) r = reinterpret_cast<LadderFn>(g_base + 0x1BB6D50)(pawn) ? 1 : 0;
                     g_st_read = false;
-                    if (r >= 0 && g_st_said < 600) {   // (the ladder check's own way to the states: **(pawn+0x2A68), +0x70)
+                    if (r >= 0) {   // v53: read all session long (it stopped after 600 changes)
+                       // (the ladder check's own way to the states: **(pawn+0x2A68), +0x70)
                         void* states = *reinterpret_cast<void**>(**reinterpret_cast<uint8_t***>(pawn + 0x2A68) + 0x70);
                         if (states) {
                             g_st_now[0] = g_st_now[1] = 0;
@@ -1652,6 +1714,84 @@ namespace fc5::lua
             } __except (EXCEPTION_EXECUTE_HANDLER) {
                 return -2;
             }
+        }
+
+        // v59: the game's list of zipline anchors (its manager: +0x4FBF848; the list at +0x40, how many in the upper half of +0x48; the anchor at +0x18 of each
+        // 0x20 bytes) and its own two questions: where the cable from an anchor begins and ends (+0x1062BA0; no if it has none), and a point on it (+0x1062D40, 0..1).
+        constexpr int        kZipPts = 65;
+        using ZipEndsFn = bool(__fastcall*)(void* anchor, float* a, float* b);
+        using ZipAtFn   = float*(__fastcall*)(void* anchor, float* to, float t);
+        std::atomic<float>   g_zip_at[3]{};
+        std::atomic<int64_t> g_zip_ask{ -100000 };
+        std::mutex           g_zip_mx;
+        float                g_zip_p[kZipPts][3]{};
+        int                  g_zip_n = 0, g_zip_ok = -1;
+        int zip_read(const float* at, float (*p)[3], float& best, int& all, int& paired)
+        {
+            __try {
+                uint8_t* mgr = *reinterpret_cast<uint8_t**>(g_base + 0x4FBF848);
+                if (!mgr) return 0;
+                uint8_t*       list = *reinterpret_cast<uint8_t**>(mgr + 0x40);
+                const uint32_t n    = uint32_t(*reinterpret_cast<uint64_t*>(mgr + 0x48) >> 32) & 0x7FFFFFFF;
+                all = int(n);
+                if (!list || n > 4096) return 0;
+                void* one = nullptr;
+                float ea[4]{}, eb[4]{};
+                for (uint32_t i = 0; i < n; ++i) {
+                    void* c = *reinterpret_cast<void**>(list + size_t(i) * 0x20 + 0x18);
+                    float a[4]{}, b[4]{};
+                    if (!c || !reinterpret_cast<ZipEndsFn>(g_base + 0x1062BA0)(c, a, b)) continue;
+                    ++paired;
+                    float ab = 0, ap = 0, e = 0;
+                    for (int k = 0; k < 3; ++k) { ab += (b[k] - a[k]) * (b[k] - a[k]); ap += (at[k] - a[k]) * (b[k] - a[k]); }
+                    if (!(ab > 1.0f)) continue;
+                    float t = ap / ab;
+                    t = t < 0 ? 0 : t > 1 ? 1 : t;
+                    for (int k = 0; k < 3; ++k) { const float d = a[k] + (b[k] - a[k]) * t - at[k]; e += d * d; }
+                    if (e < best) { best = e; one = c; for (int k = 0; k < 3; ++k) { ea[k] = a[k]; eb[k] = b[k]; } }
+                }
+                if (!one || !(best < 40.0f * 40.0f)) return 0;
+                const float len = sqrtf((ea[0] - eb[0]) * (ea[0] - eb[0]) + (ea[1] - eb[1]) * (ea[1] - eb[1]) + (ea[2] - eb[2]) * (ea[2] - eb[2]));
+                bool        sag = true;
+                for (int i = 0; i < kZipPts; ++i) {
+                    const float t = float(i) / float(kZipPts - 1);
+                    float       q[4]{};
+                    reinterpret_cast<ZipAtFn>(g_base + 0x1062D40)(one, q, t);
+                    for (int k = 0; k < 3; ++k) {
+                        const float s = eb[k] + (ea[k] - eb[k]) * t;   // (0: the second end)
+                        if (!(fabsf(q[k] - s) < 0.35f * len + 1.0f)) sag = false;   // (NaN too)
+                        p[i][k] = q[k];
+                    }
+                }
+                if (!sag)
+                    for (int i = 0; i < kZipPts; ++i)
+                        for (int k = 0; k < 3; ++k) p[i][k] = eb[k] + (ea[k] - eb[k]) * float(i) / float(kZipPts - 1);
+                return sag ? 2 : 1;
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+                return -2;
+            }
+        }
+        void zip_tick()
+        {
+            if (g_zip_ok == 0 || now_ms() - g_zip_ask.load() > 300) return;
+            if (g_zip_ok < 0) {
+                static const uint8_t kEnds[]{ 0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x80, 0xB9, 0x40, 0x02, 0x00, 0x00, 0x00, 0x49, 0x8B };
+                static const uint8_t kAt[]{ 0xE9, 0xEB, 0x25, 0x88, 0x08 }, kAt2[]{ 0x48, 0x89, 0xE0, 0x48, 0x89, 0x58, 0x08, 0x57 }, kMgr[]{ 0x48, 0x8B, 0x0D, 0xD5, 0xFC, 0xE7, 0x01 };
+                g_zip_ok = std::memcmp(g_base + 0x1062BA0, kEnds, sizeof(kEnds)) == 0 && std::memcmp(g_base + 0x1062D40, kAt, sizeof(kAt)) == 0 &&
+                           std::memcmp(g_base + 0x98E5330, kAt2, sizeof(kAt2)) == 0 && std::memcmp(g_base + 0x313FB6C, kMgr, sizeof(kMgr)) == 0;
+                if (!g_zip_ok) { spdlog::error("[Zip] unexpected code at the game's zipline questions: the hand is not drawn on the cable"); return; }
+            }
+            const float at[3]{ g_zip_at[0].load(), g_zip_at[1].load(), g_zip_at[2].load() };
+            float       p[kZipPts][3]{}, best = 1e12f;
+            int         all = 0, paired = 0;
+            const int   r = zip_read(at, p, best, all, paired);
+            static int  said = 0, was = -9;
+            if (r != was && said++ < 60) spdlog::warn("[Zip] the game's cables: {} anchors, {} with a cable, the nearest {:.2f} m from the hand: {}", all, paired, best < 1e11f ? std::sqrt(best) : -1.0f, r == 2 ? "read with its sag" : r == 1 ? "read as a straight line" : r == 0 ? "none near" : "a fault: not asked again");
+            was = r;
+            if (r == -2) g_zip_ok = 0;
+            std::lock_guard _{ g_zip_mx };
+            if (r > 0) { std::memcpy(g_zip_p, p, sizeof(p)); g_zip_n = kZipPts; }
+            else g_zip_n = 0;
         }
 
         bool ladder_due()
@@ -1683,6 +1823,7 @@ namespace fc5::lua
                 spdlog::error("[Ladder] ladderclimb: a fault asking the game's ladder check: not asked again this session (the thumbstick climbs as before)");
                 return;
             }
+            zip_tick();   // v59
             g_lad   = r;
             g_lad_t = now_ms();
             for (int i = 0; i < 2; ++i) g_st_pub[i] = g_st_read ? g_st_now[i] : 0;
@@ -1693,7 +1834,7 @@ namespace fc5::lua
                 std::string ids;
                 for (int id = 0; id < 128; ++id)
                     if (g_st_now[id >> 6] >> (id & 63) & 1) ids += " " + std::to_string(id);
-                spdlog::info("[State] the game's player states now:{}", ids.empty() ? std::string{ " none" } : ids);
+                if (g_st_said < 3000) spdlog::warn("[State] the game's player states now:{}", ids.empty() ? std::string{ " none" } : ids);   // (a warning: kept with sessionlogs off)
             }
         }
 
@@ -1777,9 +1918,9 @@ namespace fc5::lua
                                                     dseat != g_veh_dseat.load())) || g_veh_said < 3) {
                 g_veh_said++;
                 static const char* kTypes[]{ "wheeled", "boat", "paraglider", "motorcycle", "helicopter", "plane", "wingsuit", "none" };
-                if (st) spdlog::info("[Vehicle] vehscript: the game says in a vehicle (entity {:x}, type {} {}, seat {}, driver's seat {}: {})", veh, type,
+                if (st) spdlog::warn("[Vehicle] vehscript: the game says in a vehicle (entity {:x}, type {} {}, seat {}, driver's seat {}: {})", veh, type,
                                      type >= 0 && type <= 7 ? kTypes[type] : "?", seat, dseat, drv == 1 ? "driver" : drv == 0 ? "passenger" : "getting in (seat 0)");
-                else spdlog::info("[Vehicle] vehscript: the game says on foot");
+                else spdlog::warn("[Vehicle] vehscript: the game says on foot");
             }
             g_veh_id     = st ? veh : 0;
             g_veh_seat   = seat;
@@ -2192,11 +2333,13 @@ namespace fc5::lua
                     uint64_t  me  = idp ? *idp : 0;
                     if (me != 0 && me != ~0ull) {
                         const float h = g_health(&me);
-                        if (hp >= 0.0f && h < hp - 0.5f && n_hp++ < 400) spdlog::info("[Health] the player {:.0f} -> {:.0f} ({:+.0f} within {} ms)", hp, h, h - hp, 250);
+                        if (hp >= 0.0f && h < hp - 0.5f && n_hp++ < 400) spdlog::warn("[Health] the player {:.0f} -> {:.0f} ({:+.0f} within {} ms)", hp, h, h - hp, 250);
                         hp = h;
+                        fc5::acts::note_health(h);
                     }
                 }
             }
+            if (g_in_play.load() && g_game_tid.load() == GetCurrentThreadId()) cheats_tick();   // godmode, noreload (v61)
             const bool veh_due = (g_veh_on.load() || g_down_on.load() || g_qte_on.load()) && now_ms() - g_veh_ask_t >= 150;   // vehscript, downview, qtehud
             const bool gs_due  = g_gs_on.load() && now_ms() - g_gs_ask_t >= 100;     // gamestate
             const bool snd_due = fc5::gamesound::due();                              // gamesound
@@ -2870,6 +3013,14 @@ namespace fc5::lua
         return g_down_state.load();
     }
 
+    void zip_near(float x, float y, float z) { g_zip_at[0] = x; g_zip_at[1] = y; g_zip_at[2] = z; g_zip_ask = now_ms(); }
+    int  zip_line(float (*p)[3], int max)
+    {
+        std::lock_guard _{ g_zip_mx };
+        const int n = std::min(g_zip_n, max);
+        for (int i = 0; i < n; ++i) for (int k = 0; k < 3; ++k) p[i][k] = g_zip_p[i][k];
+        return n;
+    }
     bool player_state(int id) { return id >= 0 && id < 128 && now_ms() - g_lad_t.load() < 500 && (g_st_pub[id >> 6].load() >> (id & 63) & 1) != 0; }
     int pawn_stance()
     {

@@ -84,6 +84,7 @@ namespace fc5::hookthrow
     }
 
     bool on() { return g_on.load(); }
+    bool marker_shown() { return g_on.load() && g_mark_ok.load() && g_mark_off.load() < 45.0f; }
     void set_on(bool v) { g_on = v; }
     bool look_aim() { return g_look.load(); }
     View view() { std::lock_guard _{ g_seen_mtx }; return g_view; }
@@ -96,6 +97,12 @@ namespace fc5::hookthrow
         g_swing   = v;
         g_swing_t = now_s();
         if (low) ++g_low;
+    }
+    bool world_dir(const glm::vec3& d, glm::vec3& out)
+    {
+        std::lock_guard _{ g_seen_mtx };
+        out = g_to_world * d;
+        return now_s() - g_view_t < 0.3 && std::isfinite(out.x + out.y + out.z);
     }
     void note_view(const glm::vec3& cam, const glm::mat3& to_world)
     {

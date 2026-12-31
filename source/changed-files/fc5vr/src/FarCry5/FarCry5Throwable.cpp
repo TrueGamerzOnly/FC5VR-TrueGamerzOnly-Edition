@@ -30,6 +30,8 @@
 #include "FarCry5ThrowProps.h"
 #include "FarCry5HookRope.h"
 #include "FarCry5HookThrow.h"
+#include "FarCry5Bandage.h"
+#include "FarCry5HandActs.h"
 #include "FarCry5Ladder.h"
 
 #include <spdlog/spdlog.h>
@@ -273,6 +275,12 @@ struct FarCry5Stereo::ThrowableState
     glm::vec3          hook_at{ 0.0f }, hook_x{ 1.0f, 0.0f, 0.0f };
     fc5::hookrope::Rope   hook_line, hook_tail;
     fc5::hookrope::Flight hook_fly;
+    // bandage (v59)
+    std::vector<Rec>   band_strip, band_roll, band_done;
+    std::shared_ptr<FileJob> band_job;
+    bool               band_bad{ false };
+    int                band_hand{ -1 };       // the hand going round now
+    fc5::bandage::Lay  band_lay;
     std::vector<Rec> pend;              // this frame's recording, committed at the next frame unless it was a junk frame
     int              pend_frame{ -1 };
     bool             pend_peek{ false };
@@ -824,7 +832,49 @@ void FarCry5Stereo::throwable_chest(ID3D11DeviceContext* ctx)
         }
     }
     const bool hooked = t.hook_mode != 0 && !t.hook.empty() && !t.hook_rope.empty();
-    if (!main_ok && !pin_out && !chute && !hooked) return;
+    // bandage: the arm it goes on (world), the hand with the roll in the arm's axes.
+    const auto   bv     = fc5::bandage::view();
+    const double b_now  = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    const float  b_size = fc5::bandage::size();
+    const bool   b_ok   = m_mo.valid && fc5::bandage::on() && !t.band_strip.empty() && !t.band_roll.empty() && !t.band_done.empty();
+    auto b_ctrl = [&](int h, glm::mat3& r, glm::vec3& p) {
+        const bool weapon = (h == 1) == m_left_handed.load(), off = m_mo.slung || m_mo.kept || m_mo.bow;
+        r = !weapon ? m_mo.other_rot_world : off ? m_mo.hand_rot_world : m_mo.ctrl_rot_world;
+        p = !weapon ? m_mo.other_pos_world : off ? m_mo.hand_pos_world : m_mo.ctrl_pos_world;
+        return weapon ? m_mo.ctrl_valid : m_mo.other_valid;
+    };
+    auto b_arm = [&](int a, glm::mat3& A, glm::vec3& at) {
+        glm::mat3 r{ 1.0f };
+        glm::vec3 p{ 0.0f };
+        if (!b_ctrl(a, r, p)) return false;
+        auto ar = fc5::bandage::arm(a);
+        if (!ar.ok) ar.wrist = { 0.0f, 0.0f, 0.08f };
+        A  = r * fc5::bandage::axes(ar.to, ar.wide);
+        at = p + r * ar.wrist;
+        return std::isfinite(at.x + A[0].x + A[1].x);
+    };
+    auto b_roll = [&](int h, const glm::mat3& A, const glm::vec3& at, glm::vec3& q) {
+        glm::mat3 r{ 1.0f };
+        glm::vec3 p{ 0.0f };
+        if (!b_ctrl(h, r, p)) return false;
+        q = glm::transpose(A) * (p + r * fc5::ropehand::usual_fist(h).c - at);
+        return std::isfinite(q.x + q.y + q.z) && glm::length(q) < 0.8f;
+    };
+    if (new_pair) {
+        const bool going = b_ok && bv.hand >= 0 && b_now - bv.t < 0.3 && std::abs(bv.turned) > fc5::bandage::kShow;
+        glm::mat3  A{ 1.0f };
+        glm::vec3  at{ 0.0f }, q{ 0.0f };
+        if (!going || !b_arm(1 - bv.hand, A, at) || !b_roll(bv.hand, A, at, q)) t.band_hand = -1;
+        else if (t.band_hand != bv.hand) {
+            t.band_hand = bv.hand;
+            t.band_lay.start(q, bv.turned, b_size);
+            static int said = 0;
+            if (said++ < 40) spdlog::warn("[Bandage] going round the {} arm: the roll {:.0f} cm up from the wrist, {:.0f} cm from the arm's line; the arm's place {}", bv.hand ? "right" : "left", 100.0f * q.y, 100.0f * std::hypot(q.x, q.z), fc5::bandage::arm(1 - bv.hand).ok ? "as drawn" : "guessed");
+        } else t.band_lay.step(q, b_size);
+    }
+    const bool b_done = b_ok && bv.done_n > 0 && b_now - bv.done_t < fc5::bandage::kKeep;
+    const bool band   = b_ok && (t.band_hand >= 0 || b_done);
+    if (!main_ok && !pin_out && !chute && !hooked && !band) return;
     const auto& hm = m_hand_map;
     if (!m_mo.valid || !m_mo.chest_valid || m_frame.load() - hm.frame > 1 || in_vehicle() || flat_screen_on() || m_cine_on) return;
     ID3D11Device* dev = nullptr;
@@ -1127,6 +1177,27 @@ void FarCry5Stereo::throwable_chest(ID3D11DeviceContext* ctx)
             t.hook_said = true;
             spdlog::info("[Hook] drawn in the {} fist: the rope {:.2f} m, the hook's claws {:.2f} m under the hand", t.hook_hand ? "left" : "right", glm::length(foot - t.hook_at), t.hook_at.z - head.z);
         }
+    }
+    if (band) {
+        namespace bd = fc5::bandage;
+        glm::mat3 A{ 1.0f };
+        glm::vec3 at{ 0.0f }, q{ 0.0f };
+        if (t.band_hand >= 0 && b_arm(1 - t.band_hand, A, at) && b_roll(t.band_hand, A, at, q)) {
+            glm::vec3       p[bd::kMax + 1];
+            int             on   = 0;
+            const int       n    = t.band_lay.points(q, b_size, p, on);
+            const glm::vec3 like = A[1] * -t.band_lay.dir;   // the pieces' outer side away from the arm
+            for (int i = 0; i < n; ++i) {
+                const glm::vec3 a = at + A * p[i], b = at + A * p[i + 1];
+                if (glm::length(b - a) < 0.0005f) continue;
+                const glm::vec3 e = glm::normalize(b - a) * 0.0008f;   // a little into each other: no gaps
+                draw_set(t.band_strip, fc5::chutelines::stretched(a - e, b + e, bd::kPiece, like, A[2]), a - e, 1.0f, nullptr);
+            }
+            const float k = t.band_lay.roll_radius() / bd::kRoll;
+            draw_set(t.band_roll, glm::mat3{ A[1], A[2] * k, A[0] * k }, at + A * q, 1.0f, nullptr);
+        }
+        if (b_done && t.band_hand != 1 - bv.done_arm && b_arm(bv.done_arm, A, at))
+            draw_set(t.band_done, glm::mat3{ A[0] * b_size, A[1], A[2] * b_size }, at, 1.0f, nullptr);
     }
     if (main_ok) draw_set(t.recs, in_hand ? Rh : Rc, place, size, !in_hand ? nullptr : pin ? (t.pin ? t.no_pin_bones : t.file_bones) : burn ? t.file_bones : nullptr);
     if (!main_ok) {
@@ -2358,6 +2429,55 @@ void FarCry5Stereo::throwfile_step(ID3D11DeviceContext* ctx, uint64_t sel)
             t.hook_bad = t.hook.empty() || t.hook_rope.empty();
             spdlog::info("[Hook] hookrope: {} {}:{}", m.file, t.hook_bad ? "not built" : "built", how);
             t.hook_job.reset();
+        }
+    }
+    // bandage (v59): our own shapes in the material of the hook's rubber grip, its colours woven cloth, its bumps smoothed away.
+    if (fc5::bandage::on() && fc5::acts::wrap_on() && t.band_done.empty() && !t.band_bad && t.tmpl.contains(32)) {
+        if (!t.band_job) {
+            auto job   = std::make_shared<ThrowableState::FileJob>();
+            job->item  = 0x68;
+            t.band_job = job;
+            std::thread([job] {
+                job->ok   = fc5::throwfile::load(job->item, job->m);
+                job->done = true;
+            }).detach();
+        } else if (t.band_job->done.load()) {
+            auto& m = t.band_job->m;
+            if (t.band_job->ok && m.parts.front().stride == 32 && size_t(m.parts.front().vb_off) + 501 * 32 <= m.vb.size() && m.uv_scale > 0.0f) {
+                const std::vector<uint8_t> tv(m.vb.begin() + m.parts.front().vb_off + 500 * 32, m.vb.begin() + m.parts.front().vb_off + 501 * 32);   // on its rubber grip
+                for (auto& tx : m.mats[size_t(m.parts.front().mat)]) {
+                    const bool bc1 = tx.dxgi == DXGI_FORMAT_BC1_UNORM;
+                    if (tx.name.ends_with("_al") && bc1) { fc5::bandage::paint(tx.data, tx.w, tx.h, tx.mips); continue; }
+                    if (tx.name.ends_with("_mt") && bc1) {
+                        const uint8_t b[8]{ 0x85, 0x06, 0, 0, 0, 0, 0, 0 };   // no metal
+                        for (size_t i = 0; i < tx.data.size(); ++i) tx.data[i] = b[i & 7];
+                        continue;
+                    }
+                    if (tx.name.find("atlas") != std::string::npos) continue;
+                    // The hook's own bumps and wear: the one block of its plain rubber everywhere.
+                    const size_t bs = bc1 || tx.dxgi == DXGI_FORMAT_BC4_UNORM ? 8 : 16, bw = std::max(1u, (tx.w + 3) / 4), bh = std::max(1u, (tx.h + 3) / 4);
+                    const size_t at = (size_t(fc5::hookrope::kPlainV * float(bh)) * bw + size_t(fc5::hookrope::kStrandU * float(bw))) * bs;
+                    if (at + bs > tx.data.size() || bw * bh * bs > tx.data.size()) continue;   // (not a block format)
+                    const std::vector<uint8_t> b(tx.data.begin() + std::ptrdiff_t(at), tx.data.begin() + std::ptrdiff_t(at + bs));
+                    for (size_t i = 0; i < tx.data.size(); ++i) tx.data[i] = b[i % bs];
+                }
+                m.pos_scale = 0.2f / 32767.0f;
+                for (int k = 0; k < 3; ++k) {
+                    fc5::throwfile::Model r = m;
+                    fc5::bandage::Mesh    o;
+                    k == 0 ? fc5::bandage::piece(o) : k == 1 ? fc5::bandage::roll(o) : fc5::bandage::done(o);
+                    to_model(r, tv.data(), o.v, o.ib);
+                    for (size_t i = 0; i < o.v.size(); ++i) {
+                        const glm::vec2 c = (o.uv[i] * fc5::bandage::kUv + fc5::bandage::kUv0) / r.uv_scale;
+                        const int16_t   uv[2]{ int16_t(std::clamp(std::lround(c.x), -32767L, 32767L)), int16_t(std::clamp(std::lround(c.y), -32767L, 32767L)) };
+                        std::memcpy(r.vb.data() + i * 32 + 8, uv, 4);
+                    }
+                    build(r, k == 0 ? t.band_strip : k == 1 ? t.band_roll : t.band_done);
+                }
+            }
+            t.band_bad = t.band_strip.empty() || t.band_roll.empty() || t.band_done.empty();
+            spdlog::warn("[Bandage] {}", t.band_bad ? "not built" : "built");
+            t.band_job.reset();
         }
     }
     // throwprops: the lighter, for the throwables that are lit: its own shape in the metal of the grenade's pin (the game's file, its textures and shader).

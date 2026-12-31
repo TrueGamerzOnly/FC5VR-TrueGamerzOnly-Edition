@@ -1,4 +1,7 @@
 #include "FarCry5MemScan.h"
+#include "FarCry5CarryBody.h"
+#include "FarCry5HandActsView.h"
+#include "FarCry5HandActs2.h"
 #include "FarCry5SessionLogs.h"
 #include "FarCry5CineTravel.h"
 #include "FarCry5ScriptWatch.h"
@@ -2583,8 +2586,8 @@ uint8_t FarCry5Stereo::hk_frame(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t
     // Game Lua (commands lua / luastatus): one queued line, on the game's own script thread, in play only.
     fc5::lua::frame_tick(self->m_player_views_last_frame != 0 && !self->m_menu_screen_on);
     fc5::lua::vehicle_query(self->m_veh_script.load());   // vehscript
-    fc5::lua::equipped_query(self->holster_game_on() || fc5::bow::game_on() || self->m_two_hand_game.load() || fc5::fishing::on());   // gameweapon: sidearmgame, bowgame, twohandgame, fishing
-    fc5::lua::ammo_query(fc5::reload::on() || fc5::wristammo::on());   // reloadmanual (FarCry5Reload.cpp), wristammo: the clip, its size and the reserve
+    fc5::lua::equipped_query(self->holster_game_on() || fc5::bow::game_on() || self->m_two_hand_game.load() || fc5::fishing::on() || fc5::cheats::no_reload());   // gameweapon: sidearmgame, bowgame, twohandgame, fishing
+    fc5::lua::ammo_query(fc5::reload::on() || fc5::wristammo::on() || fc5::cheats::no_reload());   // reloadmanual (FarCry5Reload.cpp), wristammo: the clip, its size and the reserve
     self->casing_hide_tick();                             // reloadcasinghide (FarCry5Reload.cpp)
     fc5::lua::down_query(self->m_down_view.load() || self->m_qte_hud.load());   // downview, qtehud (FarCry5DownView.cpp)
     fc5::lua::qte_query(self->m_qte_hud.load());          // qtehud
@@ -2604,7 +2607,8 @@ uint8_t FarCry5Stereo::hk_frame(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t
         if (self->m_frame_double.load() && std::chrono::steady_clock::now() - last > std::chrono::seconds(5)) {
             last = std::chrono::steady_clock::now();
             const int n = std::max(1, self->m_fd_doubled);
-            spdlog::info("[Stereo] frame double, last 5 s: {} doubled, {} resync singles, game calls with 0 presents {}, with 2+ presents {}, extra calls with 0 presents {}; CPU ms per call: game {:.2f}, extra {:.2f}; pairs over 20.8 ms (1.5 periods) {}, longest {:.1f} ms",
+            static fc5::PerfKeep fd_keep;
+            spdlog::log(fd_keep(double(self->m_fd_doubled)), "[Stereo] frame double, last 5 s: {} doubled, {} resync singles, game calls with 0 presents {}, with 2+ presents {}, extra calls with 0 presents {}; CPU ms per call: game {:.2f}, extra {:.2f}; pairs over 20.8 ms (1.5 periods) {}, longest {:.1f} ms",
                          self->m_fd_doubled, std::exchange(self->m_fd_resync_window, 0), std::exchange(self->m_fd_zero[0], 0),
                          std::exchange(self->m_fd_multi, 0), std::exchange(self->m_fd_zero[1], 0), self->m_fd_ms[0] / n, self->m_fd_ms[1] / n,
                          std::exchange(self->m_fd_slow, 0), std::exchange(self->m_fd_max_ms, 0.0));
@@ -7758,6 +7762,26 @@ void FarCry5Stereo::note_object_constants(ID3D11Resource* res, const float* data
     m_obj_consts[res] = c;
 }
 
+// carrybody (v59, FarCry5CarryBody.h): is this draw the body being lifted or carried, not the player? (Outside a carry the player's own meshes are learnt: own.)
+namespace
+{
+    bool carried_draw(ID3D11DeviceContext* ctx, fc5::carrybody::Own& own, UINT count, UINT start, INT base, int frame, bool learn)
+    {
+        const bool carry = fc5::acts2::carry_now();
+        if (!carry && !learn) return false;
+        ID3D11Buffer* ib = nullptr;
+        DXGI_FORMAT   fmt{};
+        UINT          off = 0;
+        ctx->IAGetIndexBuffer(&ib, &fmt, &off);
+        if (ib) ib->Release();   // (its address only)
+        const uint64_t k = fc5::carrybody::key(ib, count, start, base);
+        if (carry) return !own.own(k);
+        if (!fc5::acts2::scripted_now()) own.note(k, frame);
+        return false;
+    }
+    std::atomic<int> g_carry_said{ 0 };
+}
+
 // A character-material draw in the player's world view: the player's own body (drawn for the
 // third-person shadow and visible once the head leaves the game camera) is dropped.
 bool FarCry5Stereo::world_character_draw(ID3D11DeviceContext* ctx, UINT count, UINT instances, UINT start, INT base)
@@ -7831,6 +7855,11 @@ bool FarCry5Stereo::world_character_draw(ID3D11DeviceContext* ctx, UINT count, U
     const float     horiz = std::sqrt(rel.x * rel.x + rel.y * rel.y);
     const int       frame = m_frame.load();
     bool            hide  = horiz < m_body_radius.load() && rel.z > -2.5f && rel.z < 0.8f;
+    if (hide && carried_draw(ctx, fc5::carrybody::world(), count, start, base, frame, false)) {   // v59: the body carried: as the game has it, and nothing of the player's learnt from it
+        if (frame % 200 == 0 && g_carry_said.fetch_add(1) < 80)
+            spdlog::warn("[Carry] world: the body's draw ({} indices) left as the game has it, its root ({:.2f}, {:.2f}, {:.2f}) m from the camera; {} own meshes known", count, rel.x, rel.y, rel.z, fc5::carrybody::world().size());
+        return false;
+    }
     // bodyface (16 Nov, the escort on 0C2D74A0): bodymatchstrict took Joseph Seed's root, 0.21 m in front of the camera, as the player's
     // "root under the camera" (13:38:07: his face, eyes, beard and hair went into the hide branch the same frame; the player's own body
     // draws no face). Each face's root is noted for this and the next frame; a root 0.15 m or less from a face across the ground, and not
@@ -7922,6 +7951,7 @@ bool FarCry5Stereo::world_character_draw(ID3D11DeviceContext* ctx, UINT count, U
     body_watch_tick();   // bodywatch (log only)
     if (hide) {
         body_watch_note(rel, horiz, count, frame - c1.frame, ps_key, frame - m_body_rel_frame <= 6);   // bodywatch (log only)
+        carried_draw(ctx, fc5::carrybody::world(), count, start, base, frame, true);   // v59: one of the player's own
         // The player's body root, once per stereo pair (the anchor of "steady view while shooting"); afwroot: in AFW every
         // frame, each its own game update.
         const int bf = m_frame.load();
@@ -8787,7 +8817,7 @@ bool FarCry5Stereo::weapon_draw_impl(ID3D11DeviceContext* ctx, UINT count, UINT 
     const bool mt_hands     = mounted_hands_now() && m_frame.load() - m_mt_hand_map.frame <= 1;
     const int  mt_wside     = glove_wside();   // the weapon hand's glove side (0 the right glove)
     const bool bow_wh_hands = m_mo.bow && !fc5::bow::in_hand();   // bowrighthand: the bow in the weapon hand (as weapon_view's bow_wh_view)
-    const bool move_support = mt_hands ? (m_mo.other_valid && !m_mt_snap[1 - mt_wside]) : m_mo.other_valid && (!m_two_hand.load() || fc5::reload::pump_held()) && (!m_mo.bow || bow_wh_hands);
+    const bool move_support = mt_hands ? (m_mo.other_valid && !m_mt_snap[1 - mt_wside]) : m_mo.other_valid && (!m_two_hand.load() || fc5::reload::pump_held() || fc5::acts2::zip_now()) && (!m_mo.bow || bow_wh_hands);
     // emptyhandstill: with no weapon in hand, on foot, the right glove is moved onto its controller by its bones, as on the
     // sling (the weapon pass placed by its centre lagged the game's hand by one update and kept the game's turn of it).
     const bool empty_bones  = !m_mo.slung && empty_hands_bones();
@@ -8808,6 +8838,7 @@ bool FarCry5Stereo::weapon_draw_impl(ID3D11DeviceContext* ctx, UINT count, UINT 
             gloves  = (it != m_ps_names.end() && it->second.rfind("#" + m_bone_dump_ps, 0) == 0) || (m_glove_any.load() && m_glove_any_ps.contains(m_cur_ps)) ||
                       (m_bare_hands.load() && m_bare_hand_ps.contains(m_cur_ps)) || (fc5::bodyik::hand_roles_on() && m_glove_mesh_only.load() && m_hand_roles_ps.contains(m_cur_ps));
         }
+        if (gloves && count > 0 && carried_draw(ctx, fc5::carrybody::hands(), count, start, base, m_frame.load(), false)) gloves = false;   // v59: the carried body's skin, not the player's hands
         if (gloves) {
             m_keep_bones = true;
             ID3D11Buffer* cb[4]{};
@@ -9366,6 +9397,7 @@ bool FarCry5Stereo::weapon_draw_impl(ID3D11DeviceContext* ctx, UINT count, UINT 
                     glm::mat3 o_rot = m_mo.other_rot_world;
                     glm::vec3 o_pos = m_mo.other_pos_world;
                     if (move_support && fc5::reload::in_hand()) reload_hand_snap(o_rot, o_pos);
+                    const bool zip_on = move_support && !mt_hands && !mirror_hands() && fc5::acts2::zip_hand(m_frame.load(), support, o_rot, o_pos, "the hands");   // v59: closed round the zipline's cable
                     const bool game_hand = fc5::reload::game_hand_now();   // reloadgamehand: the left hand left where the game's reload has it
                     const glm::mat3 LR      = o_rot * hm.corr * sup_turn;
                     if (move_support) {
@@ -9474,7 +9506,7 @@ bool FarCry5Stereo::weapon_draw_impl(ID3D11DeviceContext* ctx, UINT count, UINT 
                     // fingergrip: the floating hand open, closing while its grip is held.
                     // pistolsupport (author 2 Dec): the left hand on a pistol's
                     // grip is a full fist, as with grip, trigger and thumbrest all touched, whatever the trigger and thumb do (the grip alone holds it there).
-                    if (move_support && !game_hand && m_finger_grip.load()) hand_fingers(bones, m_glove_cent, support, hand_from, scale, false, psup_drawn, psup_drawn);
+                    if (move_support && !game_hand && m_finger_grip.load()) hand_fingers(bones, m_glove_cent, support, hand_from, scale, false, psup_drawn || zip_on, psup_drawn || zip_on);
                     if (move_support) fc5::fingers::note_drawn_bends(bones, m_glove_cent, m_finger_count, support, scale);   // reloadrec
                     const int lo = support, hi = moved;
                     if (m_hand_axis_log.load() > 0) {
@@ -10320,6 +10352,50 @@ bool FarCry5Stereo::weapon_draw_impl(ID3D11DeviceContext* ctx, UINT count, UINT 
         m_tracer_hidden++;
         // Tracers drawn with the weapon are moved with it as if they were part of the gun model: wrong.
         return true;
+    }
+    if (m_motion.load() && count > 0 && m_cur_ps) {   // carrybody (v59): the body carried, drawn in this pass: at the game's own place, not on the controller, and no part of the hands
+        bool person = false;
+        {
+            std::lock_guard _{ m_ps_mtx };
+            person = m_arm_shaders.contains(m_cur_ps);
+        }
+        if (person && carried_draw(ctx, fc5::carrybody::hands(), count, start, base, m_frame.load(), true)) {
+            hands_cb_restore(ctx);   // (a move or a fold given to it before this)
+            m_keep_bones = true;
+            ID3D11Buffer* cb[4]{};
+            ctx->VSGetConstantBuffers(0, 4, cb);
+            std::vector<float> bones;
+            float              obj[12]{};
+            bool               have = false;
+            {
+                std::lock_guard _{ m_obj_mtx };
+                if (cb[3]) if (auto it = m_bone_data.find(cb[3]); it != m_bone_data.end()) bones = it->second;
+                if (cb[1]) if (auto it = m_obj_consts.find(cb[1]); it != m_obj_consts.end() && it->second.size >= 48) { std::memcpy(obj, it->second.f, sizeof(obj)); have = true; }
+            }
+            for (auto* b : cb) if (b) b->Release();
+            const auto& hm    = m_hand_map;
+            const bool  moved = m_frame.load() - hm.frame <= 1 && !mounted_now();   // the pass is on the controller
+            bool        put   = false;
+            if (moved && have && bones.size() >= 3072) {
+                glm::dmat4 Om{ 1.0 }, w2d{ glm::dmat3{ hm.w_rot * hm.rot } };
+                for (int r = 0; r < 3; ++r) for (int col = 0; col < 4; ++col) Om[col][r] = obj[r * 4 + col];
+                w2d[3] = glm::dvec4{ glm::dvec3{ hm.w_pos } - glm::dvec3{ hm.w_rot * hm.grip } - glm::dmat3{ w2d } * glm::dvec3{ hm.cam }, 1.0 };
+                const glm::dmat4 X = glm::inverse(Om) * glm::inverse(w2d) * Om;
+                if (std::isfinite(X[3][0] + X[3][1] + X[3][2] + X[0][0])) {
+                    for (int bi = 0; bi < 256; ++bi) {
+                        float*     m = bones.data() + size_t(bi) * 12;
+                        glm::dmat4 S{ 1.0 };
+                        for (int r = 0; r < 3; ++r) for (int col = 0; col < 4; ++col) S[col][r] = m[r * 4 + col];
+                        const glm::dmat4 S2 = X * S;
+                        for (int r = 0; r < 3; ++r) for (int col = 0; col < 4; ++col) m[r * 4 + col] = float(S2[col][r]);
+                    }
+                    put = hands_cb_swap(ctx, bones, false);
+                }
+            }
+            if (m_frame.load() % 200 == 0 && g_carry_said.fetch_add(1) < 80)
+                spdlog::warn("[Carry] first-person pass: the body's draw ({} indices) {}; {} own meshes known", count, put ? "put back at the game's own place" : moved ? "left (its bones are not read)" : "left (the pass is at the game's own place)", fc5::carrybody::hands().size());
+            return false;
+        }
     }
     bool glove       = false;
     bool roles_glove = false;   // handroles: a hand only because handroles kept its shader
@@ -12532,7 +12608,7 @@ void FarCry5Stereo::on_present()
         }
         if (dctx) dctx->Release();
     }
-    if ((m_aim_dot.load() || m_scope.load() || m_reddot.load() || m_throw_arc.load() || fc5::gesture::throw_v2() || fc5::gesture::zone_show() || fc5::bow::in_hand() ||
+    if ((m_aim_dot.load() || m_scope.load() || m_reddot.load() || m_throw_arc.load() || fc5::gesture::throw_v2() || fc5::gesture::zone_show() || fc5::bow::in_hand() || fc5::acts2::pointing() ||
          fc5::bonemap::on() || fc5::wristammo::on() || fc5::handhud::on() || (fc5::drive::on() && fc5::drive::show()) || m_menu_fade_k < 0.995f) && !fc5::dlss::upscaling()) {
         ID3D11DeviceContext* dctx = nullptr;
         g_framework->get_d3d11_hook()->get_device()->GetImmediateContext(&dctx);
@@ -12747,6 +12823,15 @@ void FarCry5Stereo::on_present()
                     ar.start         = 0.06f;
                     ar.stop          = 2.4f;
                     ar.near_skip     = glm::length(ar.origin_rel) + 0.3f;
+                    fc5::aim::march(g_framework->get_d3d11_hook()->get_device(), ctx, clean ? m_aim_depth : m_scene_snapshot, ar, 2);
+                } else if (const auto& pr = fc5::acts2::point_ray(); fc5::acts2::pointing() && m_frame.load() - pr.frame <= 1) {
+                    // pointhands (v62): the laser's line; depths no farther than the hand (+0.3 m) are the hand.
+                    fc5::aim::Ray ar = ray;
+                    ar.origin_rel    = pr.o - m_hist[0].cur_cam;
+                    ar.dir           = pr.d;
+                    ar.start         = 0.4f;
+                    ar.stop          = 150.0f;
+                    ar.near_skip     = pr.steer ? glm::length(ar.origin_rel) + 0.3f : 1.0f;
                     fc5::aim::march(g_framework->get_d3d11_hook()->get_device(), ctx, clean ? m_aim_depth : m_scene_snapshot, ar, 2);
                 }
                 fc5::gputime::end(ctx, fc5::gputime::kAim);
@@ -18819,9 +18904,10 @@ void FarCry5Stereo::smooth_weapon_step(glm::mat4& k)
     // aimsteady (personal build): aiming, a hand's tremor (slow turning back and forth) no longer opens the filter; a real move still does at once.
     m_aim_ease += (m_aim_want - m_aim_ease) * (1.0f - std::exp(-dt / 0.08f));
     const float aim      = std::clamp(m_aim_ease * m_aim_steady.load(), 0.0f, 1.0f);
-    const float w_soft   = 0.30f * aim, v_soft = 0.06f * aim * std::max(1e-3f, m_world_scale.load());   // rad/s, m/s
+    const float breath   = fc5::acts2::breath();   // scopebreath (v54; v57 stronger)
+    const float w_soft   = 0.30f * aim * (1.0f + 1.5f * breath), v_soft = 0.06f * aim * (1.0f + 1.5f * breath) * std::max(1e-3f, m_world_scale.load());   // rad/s, m/s
     auto        soft     = [](float v, float v0) { return v0 > 1e-6f ? v * v / (v + v0) : v; };
-    const float rest_cut = (rest == 1 ? 3.0f * min_cut : steady ? 0.25f * min_cut : min_cut) * (1.0f - 0.4f * aim);
+    const float rest_cut = (rest == 1 ? 3.0f * min_cut : steady ? 0.25f * min_cut : min_cut) * (1.0f - 0.4f * aim) * (1.0f - 0.55f * breath);
     const float deriv    = steady ? 3.0f : kDeriv;
     if (!lowpass) {
         // weaponrest play: no low-pass; the state follows the hand so that a change of mode starts from it.
@@ -19195,6 +19281,9 @@ bool FarCry5Stereo::update_motion(int frame, const glm::mat3& game_rot, const gl
             m_two_hand = false;   // a weapon on the sling is not held with two hands (nor the bow: it is in that hand; nor a mounted weapon: mountedweapon)
             m_two_hand_line_said = false;
         } else if (!m_other_grip_was && have && have_other && [&] {
+                       // v57: a pistol's second hand comes from beside or below: the grip, not the small sight just over it.
+                       const glm::vec3 to = other - glm::vec3{ k_ctrl[3] };
+                       if (psup_gun && glm::length(to) < m_psup_dist.load() && glm::dot(to, glm::vec3{ k_ctrl[1] }) < 0.06f * m_world_scale.load()) return false;
                        glm::mat4 kd = one_hand_drawn(k);   // the gun as drawn, as for the fore-end below
                        kd[3] += glm::vec4{ glm::mat3{ kd } * gun_palm_shift(m_weapon_sig.load()), 0.0f };
                        return scope_grab_try(kd, other);
@@ -19563,7 +19652,7 @@ bool FarCry5Stereo::update_motion(int frame, const glm::mat3& game_rot, const gl
     }
     {
         // aimsteady: is the gun up at the eye (the head near the gun's line, behind it)?
-        bool near_eye = false;
+        bool near_eye = false, very = false;
         if (can_hold && !m_mo.kept && !m_unarmed && vr->is_hmd_active()) {
             std::lock_guard _{ m_ref_mtx };
             if (m_have_ref) {
@@ -19572,9 +19661,11 @@ bool FarCry5Stereo::update_motion(int frame, const glm::mat3& game_rot, const gl
                 const glm::vec3 b  = glm::normalize(glm::vec3{ k[2] });
                 const float     t  = glm::dot(d, b);
                 near_eye           = t > 0.02f * ws && t < 0.90f * ws && glm::length(d - t * b) < (m_aim_near ? 0.26f : 0.20f) * ws;
+                very               = near_eye && t < 0.45f * ws;
             }
         }
         m_aim_near = near_eye;
+        fc5::acts2::breath_step(!m_in_vehicle.load() && m_other_have && ((near_eye && m_two_hand.load()) || (near_eye && m_psup.load()) || (very && m_scope_grab.load())));   // v57: any sight, a pistol in both hands too
         m_aim_want = near_eye ? 1.0f : can_hold && !m_mo.kept && m_two_hand.load() && m_other_have ? 0.6f : 0.0f;
     }
     if (have && !steadied) {
@@ -20300,7 +20391,13 @@ void FarCry5Stereo::motion_post_present(float dt)
     // head at that moment and the arrow went there).
     const bool      bow_shot   = can_split && !throwing && m_mo.valid && m_mo.ctrl_valid && m_mo.bow && !m_mo.slung && !m_menu_screen_on && !m_wheel_open.load() &&
                                  (fc5::bow::phase() == fc5::bow::Phase::Drawing || fc5::bow::phase() == fc5::bow::Phase::Loose || fc5::bow::aim_held());
-    const bool      aim_barrel = mounted ? mounted_hand : (trigger || ready || bow_shot);
+    // pointhands (v62): the game's aim on the end of the laser, the view kept on the head as for the barrel.
+    auto&           point_r    = fc5::acts2::point_ray();
+    point_r.steer              = can_split && fc5::acts2::point_finger() && !mounted && !fish_rod;
+    const glm::vec3 point_d    = point_r.p - m_world_cam_pos;
+    const bool      point_go   = point_r.steer && fc5::acts2::pointing() && !throwing && !meleeing && !trigger && !bow_shot && m_mo.valid && !m_menu_screen_on && !m_wheel_open.load() &&
+                                 m_frame.load() - point_r.frame <= 4 && glm::length(point_d) > 0.5f;
+    const bool      aim_barrel = mounted ? mounted_hand : (trigger || ready || bow_shot || point_go);
     if (ready != m_fire_ready_was) {
         m_fire_ready_was = ready;
         spdlog::info("[Motion] fireready: the game's aim {}", ready ? (m_fire_ready.load() ? "kept on the barrel (weapon in hand)" : touch_ready ? "on the barrel (finger on the trigger)" : prep.hot ? "on the barrel (a shot in the last 5 s)" : "on the barrel (the gun held up)") : "follows the head");
@@ -20404,7 +20501,7 @@ void FarCry5Stereo::motion_post_present(float dt)
     const bool fast_swing = m_fire_fast.load() && split && (trigger || meleeing) && !m_fire_open && m_fire_measure.load() && m_ev_cam_lag.load() > 0;
     // The game culls (decides what to draw) with its own camera; while firing its aim goes all the way to the barrel (the
     // fireturnmax limit, 180 = none by default, was removed 24 Oct). With firesplit the drawn camera stays on the head.
-    glm::vec3 want = throwing ? throw_want : meleeing ? melee_want : aim_barrel ? m_mo.aim_world : m_mo.head_world;
+    glm::vec3 want = throwing ? throw_want : meleeing ? melee_want : point_go ? (split ? glm::normalize(point_d) : m_mo.head_world) : aim_barrel ? m_mo.aim_world : m_mo.head_world;
     if (const float back = m_aim_back_limit.load(); split && aim_barrel && !throwing && back > 0.0f) {
         // aimbacklimit (author 22 Oct): the game's aim goes at
         // most this far round from where the head looks, and keeps the side it is on until the barrel is 30 deg past straight back.
@@ -20430,7 +20527,7 @@ void FarCry5Stereo::motion_post_present(float dt)
         m_aim_back_valid = false;
     }
     const glm::vec3 barrel_now = want;
-    const bool      shot_aimed = g_shot_lead.load() > 0.0f && split && next_ok && aim_barrel && !throwing && !meleeing && !mounted && !fish_rod && !m_mo.bow && !m_stick_aim.load();
+    const bool      shot_aimed = g_shot_lead.load() > 0.0f && split && next_ok && aim_barrel && !point_go && !throwing && !meleeing && !mounted && !fish_rod && !m_mo.bow && !m_stick_aim.load();
     {
         static fc5::shotaim::Lead lead;
         lead.note(g_lead_dir, m_frame.load(), (m_frame_double.load() && m_stereo2.load()) ? 2 : 1);
@@ -20477,6 +20574,7 @@ void FarCry5Stereo::motion_post_present(float dt)
     m_throw_aimed = throwing && glm::degrees(std::sqrt(e_yaw * e_yaw + e_pit * e_pit)) < fc5::gesture::throw_gate_deg();
     m_mel_aim_err = meleeing ? glm::degrees(std::sqrt(e_yaw * e_yaw + e_pit * e_pit)) : -1.0f;
     m_mel_aimed   = meleeing && m_mel_aim_err < m_mel_gate.load();
+    if (fc5::acts2::pointing()) point_r.err = glm::degrees(std::sqrt(e_yaw * e_yaw + e_pit * e_pit));
 
     if (split) {
         // Extended View turns the camera from the aim onto the head (offset / the game's weight), once per stereo pair.
@@ -23429,6 +23527,7 @@ void FarCry5Stereo::update_binoculars(float tan_half)
         if (m_binoc_armed && m_binoc_peak > 1.1f) spdlog::info("[Binoculars] eyes back to the headset's field ({}; up to x{:.2f})", why, m_binoc_peak);
         m_binoc_armed = false;
         m_binoc_mag   = 1.0f;
+        fc5::acts2::note_binoc(1.0f);
     };
     if (!can) {
         end("menu, vehicle, cinematic, aim down sights or binoczoom off");
@@ -23450,6 +23549,7 @@ void FarCry5Stereo::update_binoculars(float tan_half)
     if (m_binoc_peak > 1.1f && z < 1.02f) return end("the game camera back to its field");
     if (m_binoc_peak <= 1.1f && now - m_binoc_armed_at > std::chrono::seconds(2)) return end("no zoom within 2 s of the press");
     m_binoc_mag = z > 1.02f ? z : 1.0f;
+    fc5::acts2::note_binoc(m_binoc_mag.load());
 }
 
 // Menus, maps and loading screens (no player camera) are 2D: show them on a flat screen at a
@@ -26379,7 +26479,8 @@ void FarCry5Stereo::on_post_present()
                 }
                 DXGI_QUERY_VIDEO_MEMORY_INFO vm{};
                 const bool vm_ok = adapter3 && SUCCEEDED(adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &vm));
-                spdlog::info("[Perf] last 5 s: {} eye pairs ({:.1f}/s), mean {:.2f} ms, longest {:.1f} ms, {} pairs over 20.8 ms; video memory {} of {} MB budget{}", pairs,
+                static fc5::PerfKeep perf_keep;
+                spdlog::log(perf_keep(pairs / std::chrono::duration<double>(now - last_log).count()), "[Perf] last 5 s: {} eye pairs ({:.1f}/s), mean {:.2f} ms, longest {:.1f} ms, {} pairs over 20.8 ms; video memory {} of {} MB budget{}", pairs,
                              pairs / std::chrono::duration<double>(now - last_log).count(), pairs ? sum_ms / pairs : 0.0, max_ms, slow,
                              vm_ok ? int(vm.CurrentUsage >> 20) : -1, vm_ok ? int(vm.Budget >> 20) : -1, vm_ok && vm.CurrentUsage > vm.Budget ? " (OVER BUDGET: paging)" : "");
                 if (const uint64_t n = g_map_shadow_n.exchange(0), full = g_map_shadow_full.exchange(0), lost = g_map_shadow_lost.exchange(0); n || full || lost)
@@ -26424,7 +26525,9 @@ void FarCry5Stereo::on_post_present()
         uint32_t optic = 0;
         for (int i = 0; i < m_sig_counts_n; ++i)
             if (m_sig_counts[i] > optic && fc5::sighttable::find_optic(m_sig_counts[i])) optic = m_sig_counts[i];
-        if (optic != 0 || !optic_now(m_weapon_sig.load())) m_sight_optic_count = optic;
+        // v59: another gun of the table without a known optic: the last gun's scope is not its own (a gun without a scope got one's picture).
+        const bool other_gun = optic == 0 && m_weapon_sig_frame != 0 && m_weapon_sig_frame != m_weapon_sig.load() && fc5::sighttable::find(m_weapon_sig_frame) != nullptr;
+        if (optic != 0 || other_gun || !optic_now(m_weapon_sig.load())) m_sight_optic_count = optic;
     }
     sight_optic_frame();   // sightoptic (hotfix 1.0.2): the fitted optic against the one the gun's learnt data belongs to
     m_sig_counts_n      = 0;
@@ -27240,6 +27343,7 @@ void FarCry5Stereo::draw_menu(int phase, bool* open, const std::function<void()>
 
     if (ImGui::BeginTabItem("Main", nullptr, tab_flag(11))) {
         tab_body_begin();
+        fc5::cheats::draw_menu(m_ui_cmds, hint);   // godmode, noreload (v61)
         ImGui::TextDisabled("The main choices. Each is also in its own section, with its details.");
         render_choice();                              // Display > Rendering
         cine_choice();                                // Comfort > Cinematics

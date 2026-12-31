@@ -37,6 +37,58 @@ This software contains source code provided by NVIDIA Corporation. The DLSS runt
 Far Cry 5 is a trademark of Ubisoft. Not made or endorsed by Ubisoft, NVIDIA or Homflattovr.
 # Controls
 
+## New in v1.4
+
+**Heavy attack** (melee weapons, not fists)
+- Raise the weapon over your shoulder, keep it still until it buzzes, then swing forward
+
+**Throw a melee weapon**
+- Hold your other hand's trigger, swing and let go of grip
+
+**Heal**
+- Move one hand one and a half times round your other forearm, like wrapping a bandage
+
+**On fire, or bees**
+- Fire: shake or pat with either hand, three times quickly
+- Bees: pat your arm or body with an open hand
+
+**Revive**
+- Put both hands together over the person and push down in a rhythm
+
+**Bodies**
+- Search: close your hand on the body
+- Carry: raise your closed hand about 20 cm, or grab again within 10 seconds
+- Put down: open your hand
+
+**Use things** (when the game shows its prompt)
+- Reach out with your free hand and keep grip closed until it's done
+
+**Takedowns**
+- Behind an enemy, with the prompt up: grip ahead of you
+- Then: flick a hand forward for a throwing knife, or grip at your hip for the pistol
+
+**Zipline**
+- Grab: reach up and hold grip on the cable
+- Let go: open your hand
+
+**Companions**
+- Send: point with your index finger (grip closed, finger off the trigger) and hold still until the laser turns green
+- Send the second one too: keep pointing
+- Call them back: wave a raised open hand
+
+**Weapon wheel**
+- Hold X and move your left hand toward the weapon, then let go of X
+
+**Map and binoculars**
+- Map: with empty hands, put your fists together, then pull them apart
+- Binoculars: raise both hands to your eyes
+
+**Helicopters**
+- Hold the stick with grip and tilt your controller
+
+**Get out of a vehicle**
+- Hold grip beside you with your left hand and push outwards
+
 ## New in v1.2
 
 **Ladders** (get on the normal way)
@@ -96,7 +148,7 @@ Far Cry 5 is a trademark of Ubisoft. Not made or endorsed by Ubisoft, NVIDIA or 
 - Quick throw: with a gun in one hand, take a throwable off your chest with the other, swing and let go. No pin or lighter needed
 
 **Melee weapons**
-- Throw: swing forward and let go of grip
+- Throw: hold your other hand's trigger, swing forward and let go of grip
 
 **Scope zoom**
 - Hold the scope with your free hand's grip, then push the other hand's stick up or down

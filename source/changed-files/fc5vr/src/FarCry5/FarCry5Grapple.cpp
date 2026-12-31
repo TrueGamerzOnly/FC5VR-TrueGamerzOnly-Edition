@@ -2,6 +2,7 @@
 #include "FarCry5Grapple.h"
 #include "FarCry5Ladder.h"
 #include "FarCry5HookThrow.h"
+#include "FarCry5HandActs2.h"
 #include "FarCry5Lua.h"
 
 #include <imgui.h>
@@ -158,6 +159,7 @@ namespace fc5::grapple
 
     bool ready_cone_ok(const glm::vec3& aim, const glm::vec3& head)
     {
+        if (fc5::acts2::pointing()) return false;       // pointhands: a companion goes where the head looks
         if (fc5::hookthrow::look_aim()) return false;   // hookthrow: the game looks for the anchor where the head looks
         const float cone = g_cone.load();
         if (cone <= 0.0f) {

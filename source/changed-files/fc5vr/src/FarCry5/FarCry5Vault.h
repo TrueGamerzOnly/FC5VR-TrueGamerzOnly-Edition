@@ -164,6 +164,7 @@ namespace fc5::vault
     struct Pad { bool allowed{ false }; bool grip[2]{}, tracked[2]{}, busy[2]{}; float y[2]{}, ahead[2]{}; };
     Grab::Out poll(const Pad& in);                // every pad poll
     bool      buzz(int h);                        // that hand just met a wall (once)
+    bool      by_gun(int h);                      // v54: that hand is beside the barrel of the weapon in the other
     double    since_fired();                      // s since the last vault asked for
     bool      command(const std::string& cmd, const std::string& arg, bool& persist);
     bool      on();

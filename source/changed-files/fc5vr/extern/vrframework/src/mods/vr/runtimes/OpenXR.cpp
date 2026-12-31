@@ -156,7 +156,12 @@ VRRuntime::Error OpenXR::synchronize_frame(int frame) {
         last_display = fs.predictedDisplayTime;
         if (std::chrono::steady_clock::now() - last_log > std::chrono::seconds(5)) {
             last_log = std::chrono::steady_clock::now();
-            spdlog::info("[VR] pacing: {} waits, display period {:.2f} ms, step min {:.2f} max {:.2f} ms, {} steps over 1.5 periods, {} repeated, {} backwards, {} shouldRender=false; CPU ms per XR frame: xrWaitFrame {:.2f}, xrEndFrame {:.2f}, eye copies {:.2f} (of which xrAcquireSwapchainImage {:.2f}, xrWaitSwapchainImage {:.2f}, xrReleaseSwapchainImage {:.2f}); framelock {} ({} per picture, {}% over a refresh)",
+            // v62: kept with sessionlogs off, every 30 s and when the rate has changed by a fifth.
+            static uint32_t keep_waits = 0;
+            static auto     keep_t     = last_log - std::chrono::seconds(60);
+            const bool      keep       = last_log - keep_t >= std::chrono::seconds(30) || std::abs(double(waits) - double(keep_waits)) > 0.2 * keep_waits;
+            if (keep) { keep_waits = waits; keep_t = last_log; }
+            spdlog::log(keep ? spdlog::level::warn : spdlog::level::info, "[VR] pacing: {} waits, display period {:.2f} ms, step min {:.2f} max {:.2f} ms, {} steps over 1.5 periods, {} repeated, {} backwards, {} shouldRender=false; CPU ms per XR frame: xrWaitFrame {:.2f}, xrEndFrame {:.2f}, eye copies {:.2f} (of which xrAcquireSwapchainImage {:.2f}, xrWaitSwapchainImage {:.2f}, xrReleaseSwapchainImage {:.2f}); framelock {} ({} per picture, {}% over a refresh)",
                          waits, double(fs.predictedDisplayPeriod) / 1e6, min_ms, max_ms, skipped_periods, repeats, backwards, no_render, s_fc5_wait_ms / std::max(1u, waits),
                          s_fc5_end_ms / std::max(1u, waits), s_fc5_copy_ms / std::max(1u, waits), s_fc5_copy_acquire_ms / std::max(1u, waits), s_fc5_copy_wait_ms / std::max(1u, waits),
                          s_fc5_copy_release_ms / std::max(1u, waits),

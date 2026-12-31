@@ -98,6 +98,10 @@ namespace fc5::lua
     bool        down_failed();
     // GetPawnStance for the player while vehscript asks (same poll): 0 standing, 1 crouched, 4 downed, 18 seated in a vehicle; -1 unknown.
     int         pawn_stance();
+    // v59: the zipline cable nearest to the hand (zip_near), as the game has it: points along it (world), read every 50 ms on the game's script thread while
+    // riding or getting on. Returns how many (0: none).
+    void        zip_near(float x, float y, float z);
+    int         zip_line(float (*p)[3], int max);
     bool        player_state(int id);   // one of the game's player states ([State] log) is active now (read every 50 ms; any thread)
     // chutemin: IsInAir for the player while vehscript asks (same poll): 1 a jump or free fall, 0 on the ground or under an open chute, -1 unknown.
     int         ladder_state();   // ladderclimb: 1 on a ladder, 0 not, -1 no answer (or none for 0.5 s)

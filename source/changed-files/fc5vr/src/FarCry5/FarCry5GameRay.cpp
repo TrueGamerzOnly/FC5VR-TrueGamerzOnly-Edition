@@ -229,8 +229,8 @@ namespace fc5::gameray
                         }
                         w = g_dw;
                     }
-                    if (id == 0) spdlog::info("[Melee] damage watch: no entity at the bones hit's body root ({:.2f}, {:.2f}, {:.2f}): {}; waiting up to 1 s for the game's ray on it", w.rx, w.ry, w.rz, why);
-                    else spdlog::info("[Melee] damage watch: entity {:x} (health {:.1f}) from {}", id, eh, w.src);
+                    if (id == 0) spdlog::warn("[Melee] damage watch: no entity at the bones hit's body root ({:.2f}, {:.2f}, {:.2f}): {}; waiting up to 1 s for the game's ray on it", w.rx, w.ry, w.rz, why);
+                    else spdlog::warn("[Melee] damage watch: entity {:x} (health {:.1f}) from {}", id, eh, w.src);
                 }
                 if (w.entity == 0) {
                     if (t > 1000) end(fmt::format("[Melee] damage not watched (no watch armed on entity 0): the bones hit had no entity: none from the game's ray within 1 s of the press, {} ({} ms after the contact)",
@@ -280,14 +280,14 @@ namespace fc5::gameray
             }
         }
         if (kept) {
-            spdlog::info("[Melee] damage watch{} kept: this press {} ms after its own is not watched (a watch is not replaced within its 3 s unless it caught its write){}",
+            spdlog::warn("[Melee] damage watch{} kept: this press {} ms after its own is not watched (a watch is not replaced within its 3 s unless it caught its write){}",
                          old.on && old.entity != 0 ? fmt::format(" of entity {:x}", old.entity) : std::string{}, now - old.press_ms, waiting ? "; meleedmgwatch's write watch still waiting" : "");
             return;
         }
-        if (old.on) spdlog::info("[Melee] damage watch {}replaced by the next press {} ms after its own (it had found no entity yet)", old.entity ? fmt::format("of entity {:x} ", old.entity) : std::string{},
+        if (old.on) spdlog::warn("[Melee] damage watch {}replaced by the next press {} ms after its own (it had found no entity yet)", old.entity ? fmt::format("of entity {:x} ", old.entity) : std::string{},
                                  now - old.press_ms);
-        if (entity != 0) spdlog::info("[Melee] damage watch: entity {:x} from {}", entity, src.empty() ? std::string{ "the press" } : src);
-        else if (!root_ok) spdlog::info("[Melee] damage watch: no entity and no body root for this press (a test body or the ray's press without an entity): looking only for the game's ray on it");
+        if (entity != 0) spdlog::warn("[Melee] damage watch: entity {:x} from {}", entity, src.empty() ? std::string{ "the press" } : src);
+        else if (!root_ok) spdlog::warn("[Melee] damage watch: no entity and no body root for this press (a test body or the ray's press without an entity): looking only for the game's ray on it");
     }
 
     void watch_entity(uint64_t entity, float health)

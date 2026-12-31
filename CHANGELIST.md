@@ -1,11 +1,59 @@
-# Far Cry 5 VR: TrueGamerzOnly Edition v1.3
+# Far Cry 5 VR: TrueGamerzOnly Edition v1.4
 
 An unofficial modified version of **Far Cry 5 VR by Homflattovr**. All credit for the original mod goes to them.
-26 December 2026.
+31 December 2026.
 
 > **This does not work on its own. You need the original mod, [Far Cry 5 VR 1.1.4 nightly](https://github.com/Homflattovr/FarcryVVR_Release/releases/tag/v1.1.4-nightly), installed first.**
 > Stay on 1.1.4: this version has not been tested with any newer original, and updating the original removes this version.
 
+# New in v1.4
+
+A big update: a lot more things to do with your own hands.
+
+**Melee**
+- Heavy attacks: raise a melee weapon over your shoulder, wait for the buzz, then swing. For heavy enemies and breakable walls
+- Throwing a melee weapon now needs your other hand's trigger held, so you don't throw it by accident
+- Hits that were felt but never counted now count
+
+**Healing and helping**
+- Wrap a bandage round your forearm to heal
+- Pat yourself down when you're on fire or stung by bees
+- Revive people by pushing down with both hands
+- Pick up and carry bodies, and put them down by opening your hand
+
+**Using things**
+- Grab doors, vehicle doors, locks and loot with your hand
+- Zipline: reach up and grab the cable. Your hand is shown holding it
+- Hold the repair torch close to a vehicle to fix it
+- Do takedowns by grabbing
+- Raise your hands to your eyes for the binoculars, pull your fists apart for the map
+- Crouch by really crouching
+- Hold your breath with a steady scope
+
+**Companions**
+- Point to send your companion. A laser shows where, and turns green when the order is sent
+
+**Weapon wheel**
+- Pick with your left hand instead of the stick
+
+**Vehicles**
+- Fly helicopters by tilting your controller
+- Trucks with their own guns fire with your hands on the wheel
+- Beep the horn with your hand
+- You can't get out by accident for a few seconds after getting in
+
+**Cheats** (off by default, F11 > Main)
+- God mode
+- Never reload, ammo not used
+
+**Fixed**
+- Throwables dropping at your feet
+- A zoomed scope showing up on guns that don't have one
+- Two hands on a pistol
+- Hands and bodies glitching while carrying someone
+- No gun coming out of your shoulder after picking empty hands on the wheel
+
+---
 # New in v1.3
 
 A small update with fixes. Nothing new to learn.
@@ -137,7 +185,11 @@ Changes compared with the original mod.
 ## Tested, but please report bugs
 Tested in the headset on one setup: Quest 3S with Virtual Desktop. Other headsets and PCs may behave differently.
 
-Not checked much, or at all, in v1.3:
+Not checked much, or at all, in v1.4:
+- Picking up and carrying bodies
+- Whether companions always go where the laser points
+- Melee damage on every kind of enemy
+- Your hand on the zipline cable
 - Throwing the hook from one rope to another
 - Diving with your hands behind your back, and climbing with raised arms, in the wingsuit
 - Shooting and reloading after passing the gun to your left hand

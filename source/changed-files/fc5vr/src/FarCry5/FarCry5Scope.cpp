@@ -1304,6 +1304,14 @@ bool FarCry5Stereo::scope_reflex_optic(uint32_t sig) const
     return o && o->model && (std::strcmp(o->model, "WPN_ATT_REFLEX") == 0 || std::strcmp(o->model, "WPN_ATT_REDDOT") == 0);
 }
 
+// v59 (user 28 Dec: "a weird zoomed scope on some guns that don't have a scope"): a gun of the game's own table draws a known optic (kOptics) when it has a scope on;
+// glass that is none of them is a sight's reticle. The RAT4's optic is its own. A gun not in the table: not known, as before.
+static bool scope_ghost(uint32_t sig, uint32_t optic_count)
+{
+    const auto* g = fc5::sighttable::find(sig);
+    return g && !(g->model && std::strstr(g->model, "RAT4")) && !fc5::sighttable::find_optic(optic_count);
+}
+
 void FarCry5Stereo::scope_frame(int frame, const glm::vec3& eye_cam, const glm::mat3& eye_rot)
 {
     if (!m_scope.load() || mounted_now()) {   // mountedweapon (FarCry5Mounted.cpp): no scope picture or scopelearn on a mounted weapon
@@ -1353,6 +1361,12 @@ void FarCry5Stereo::scope_frame(int frame, const glm::vec3& eye_cam, const glm::
                 spdlog::info("[Scope] scopereflex: weapon {} ({}) has a reflex or red dot sight on ({}): its x{:.1f} entry counts as 1x, no scope picture", st.sig,
                              w && w->name ? w->name : "?", o && o->model ? o->model : "?", cal.mag);
             }
+            cal.mag = 1.0f;
+        }
+        if (have_cal && cal.mag > 1.01f && scope_ghost(st.sig, m_sight_optic_count.load())) {
+            static std::unordered_set<uint32_t> told_ghost;   // under m_scope_mtx
+            if (told_ghost.insert(st.sig).second)
+                spdlog::warn("[Scope] weapon {} has no scope of the game's on: its x{:.1f} entry (another gun's or an old one) counts as 1x, no scope picture", st.sig, cal.mag);
             cal.mag = 1.0f;
         }
         // bownoscope (FarCry5Bow.h; author 5 Nov 16:51 video): the manual bow's x3.3 entry (learnt
@@ -1708,6 +1722,10 @@ void FarCry5Stereo::scope_learn_tick(bool on_foot, bool at_scope, UINT sig, bool
     }
     if (zoom >= 3.0f && optic && scope_reflex_optic(a.sig)) {
         spdlog::info("[Scope] scopelearn: weapon {}: zooms x{:.2f} but its optic is a reflex or red dot sight (scopereflex off): not a scope", a.sig, zoom);
+        optic = false;
+    }
+    if (zoom >= 1.5f && optic && scope_ghost(a.sig, m_sight_optic_count.load())) {
+        spdlog::warn("[Scope] scopelearn: weapon {}: zooms x{:.2f} but has no scope of the game's on: not a scope", a.sig, zoom);
         optic = false;
     }
     // hotfix 1.0.3 (author 17 Nov 09:08Z; his 10:02:23 and 10:06:22 log: the AR-C's ACOG zooms

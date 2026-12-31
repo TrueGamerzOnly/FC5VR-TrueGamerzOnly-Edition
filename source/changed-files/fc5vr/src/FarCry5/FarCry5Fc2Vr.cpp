@@ -14,6 +14,7 @@
 #include "FarCry5Lua.h"
 #include "FarCry5Aim.h"
 #include "FarCry5Afw.h"
+#include "FarCry5HandActs2.h"
 
 #include <glm/gtc/matrix_access.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -70,7 +71,8 @@ void FarCry5Stereo::draw_throw_arc(ID3D11DeviceContext* ctx, ID3D11Texture2D* bb
     // throwarc off (author 13 Nov 19:35Z): with throwv2 everything below still runs
     // (the launch measured at the throw, the trajectory's depth march), only its dots are not drawn (put).
     const bool show = m_throw_arc.load();
-    if ((!show && !v2) || !m_motion.load() || !m_mo.valid || m_menu_screen_on || m_player_views_this_frame == 0 || m_hist[0].cur_frame != m_frame.load()) return;
+    const bool pt   = fc5::acts2::pointing();   // pointhands (v62): the laser to where the companion goes
+    if ((!show && !v2 && !pt) || !m_motion.load() || !m_mo.valid || m_menu_screen_on || m_player_views_this_frame == 0 || m_hist[0].cur_frame != m_frame.load()) return;
     const auto ph   = fc5::gesture::throw_phase();
     const bool held = v2 ? fc5::gesture::throw_arc_shown() : ph == fc5::gesture::ThrowPhase::Held || m_rb_down.load();
     glm::vec3  o    = m_mo.other_valid ? m_mo.other_pos_world : m_mo.aim_origin;
@@ -96,10 +98,8 @@ void FarCry5Stereo::draw_throw_arc(ID3D11DeviceContext* ctx, ID3D11Texture2D* bb
         m_arc_rel_v2 = false;
     }
     m_arc_was_held = held;
-    if (!held) {
-        m_arc_drawn = false;
-        return;
-    }
+    if (!held) m_arc_drawn = false;
+    if (!held && !pt) return;
     if (bb != m_arc_tex) {
         if (m_arc_view) m_arc_view->Release();
         m_arc_view = nullptr;
@@ -130,7 +130,7 @@ void FarCry5Stereo::draw_throw_arc(ID3D11DeviceContext* ctx, ID3D11Texture2D* bb
     bool         measured = false;
     const ArcFit fit      = throw_fit_now(measured);
     // throwv2: launched along the left controller (the throw turns the game camera to it minus the lift, throw_dir_world).
-    if (v2 && m_mo.other_valid) {
+    if (held && v2 && m_mo.other_valid) {
         hf               = glm::normalize(-m_mo.other_rot_world[2]);
         m_arc_v2_dir     = hf;
         m_arc_v2_dir_ok  = true;
@@ -143,8 +143,9 @@ void FarCry5Stereo::draw_throw_arc(ID3D11DeviceContext* ctx, ID3D11Texture2D* bb
     const float     light[4]{ 1.0f, 0.95f, 0.55f, 1.0f }, dark[4]{ 0.0f, 0.0f, 0.0f, 1.0f }, land[4]{ 1.0f, 0.45f, 0.1f, 1.0f };
     int             drawn = 0;
     // One dot (a dark rim, then the colour) at a world point in this eye's image; false off the image.
-    auto put = [&](const glm::vec3& p, float scale, const float col[4]) {
-        if (!show) return false;
+    float rim = 1.5f;
+    auto  put = [&](const glm::vec3& p, float scale, const float col[4]) {
+        if (!show && held) return false;
         const glm::vec4 cl = m_hist[0].cur_vrp * glm::vec4{ p - m_hist[0].cur_cam, 1.0f };
         if (cl.w <= 0.05f) return false;
         const float x = (cl.x / cl.w * 0.5f + 0.5f) * d.Width, y = (0.5f - cl.y / cl.w * 0.5f) * d.Height;
@@ -160,10 +161,49 @@ void FarCry5Stereo::draw_throw_arc(ID3D11DeviceContext* ctx, ID3D11Texture2D* bb
             }
             ctx1->ClearView(m_arc_view, cc, rows, n);
         };
-        disc(rr + 1.5f, dark);
+        if (rim > 0.0f) disc(rr + rim, dark);
         disc(rr, col);
         return true;
     };
+    if (!held) {
+        // pointhands: from the hand to what its line meets (the scene's depth, aim channel 2), a ring there. pointfinger off, or the game's aim
+        // cannot leave the head now: the line ends where the head looks.
+        auto&      pr    = fc5::acts2::point_ray();
+        const bool other = fc5::acts2::point_other();
+        if (other ? m_mo.other_valid : m_mo.ctrl_valid) {
+            const glm::vec3 hand = other ? m_mo.other_pos_world : m_mo.ctrl_pos_world;
+            const glm::vec3 fd   = glm::normalize(-(other ? m_mo.other_rot_world : m_mo.ctrl_rot_world)[2]);
+            const bool      anew = m_frame.load() - pr.frame > 4;
+            if (anew) { fc5::aim::mark(2); pr.err = -1.0f; }
+            pr.o     = pr.steer ? hand : m_hist[0].cur_cam;
+            pr.d     = pr.steer ? fd : hf;
+            pr.frame = m_frame.load();
+            int n = 0;
+            fc5::aim::hit_since_mark(2, n);
+            const float hit = n > 0 ? fc5::aim::last_hit(2) : -1.0f;
+            pr.hit  = hit > 0.0f && hit < 150.0f;
+            pr.dist = pr.hit ? hit : 40.0f;
+            pr.p    = pr.o + pr.d * pr.dist;
+            static const float amber[4]{ 1.0f, 0.55f, 0.05f, 1.0f }, green[4]{ 0.15f, 1.0f, 0.25f, 1.0f };
+            const float*       col  = fc5::acts2::point_sent() > 0 ? green : amber;
+            const glm::vec3    from = hand + fd * 0.10f, way = pr.p - from;
+            const float        l    = glm::length(way);
+            if (l > 0.3f) {
+                rim = 0.0f;
+                for (int i = 0; i < 40; ++i) put(from + way * (std::pow(1.0f + l, float(i) / 40.0f) - 1.0f) / l, 0.6f, col);   // closer together near the hand: even in the picture
+                rim = 1.5f;
+            }
+            if (pr.hit) {
+                for (int k = 0; k < 16; ++k) {
+                    const float a = glm::two_pi<float>() * float(k) / 16.0f;
+                    put(pr.p + glm::vec3{ std::cos(a), std::sin(a), 0.0f } * 0.4f, 0.9f, col);
+                }
+                put(pr.p, 1.6f, col);
+            }
+        }
+        ctx1->Release();
+        return;
+    }
     // throwarcstop (author 26 Oct): the arc is marched
     // through the scene depth at present (aim channel 2, from the next frame on); it stops where it meets the scene, with a ring there.
     m_arc_live_o     = o;

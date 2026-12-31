@@ -145,6 +145,14 @@ namespace fc5::ropehand
     inline std::mutex g_fist_mtx;
     inline DrawnFist  g_fist[2];
     inline DrawnFist  drawn_fist(int s) { std::lock_guard _{ g_fist_mtx }; return g_fist[s & 1]; }
+    // The same, or the usual place of it (the user's logs of 25 Dec: the left one) until it has been seen.
+    inline DrawnFist  usual_fist(int s)
+    {
+        const DrawnFist d = drawn_fist(s);
+        if (d.ok) return d;
+        const float m = (s & 1) ? 1.0f : -1.0f;
+        return { false, glm::vec3{ m * 0.016f, -0.001f, 0.011f }, glm::normalize(glm::vec3{ m * 0.14f, 0.88f, -0.46f }) };
+    }
     inline void       note_fist(int s, const Fist& f)
     {
         std::lock_guard _{ g_fist_mtx };
