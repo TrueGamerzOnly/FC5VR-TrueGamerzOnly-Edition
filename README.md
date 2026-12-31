@@ -1,5 +1,11 @@
 # Far Cry 5 VR: TrueGamerzOnly Edition
 
+> [!IMPORTANT]
+> ## CONTROLS: read these before you play
+> **[All controls](#controls)** | **[New in v1.4](#new-in-v14)** | **[Climbing, hook, parachute, wingsuit](#new-in-v12)** | **[Throwing, scopes, holsters](#from-v10-and-v11)**
+>
+> Quick start: **click both thumbsticks in** (or F11) = the mod's menu. **Right shoulder** = weapon 1, **left shoulder** = weapon 2. **Hold X and move your left hand** = weapon wheel. **Wrap one hand round your other forearm** = heal.
+
 > **This does not work on its own. You need the original mod, [Far Cry 5 VR 1.1.4 nightly](https://github.com/Homflattovr/FarcryVVR_Release/releases/tag/v1.1.4-nightly), installed first.**
 > Stay on 1.1.4: this version has not been tested with any newer original, and updating the original removes this version.
 
